@@ -24,7 +24,6 @@ from app.core.config import settings
 from app.database import SessionLocal
 from app.models import User, Activity, Goal, Workout, ChatMessage, PlanJob
 from app.services.workout_verification import STATUS_LABELS
-from app.services.rate_limit import _is_premium_active
 from app.services import chat_prefs, plan_ai, plan_service
 from app.services.planner import cap_training_days as _cap_training_days
 from app.services.zones import fmt_pace as _zone_pace
@@ -90,28 +89,16 @@ SYSTEM_PROMPT = """\
 """
 
 
-# ── Провайдеры AI: Groq (основной) → DeepSeek (на подхвате) ──────────────────
-# Оба OpenAI-совместимые (отличаются base_url / ключом / моделью). При 429 или
-# сбое провайдера прозрачно уходим к следующему; упавший ставим на кулдаун, чтобы
-# не дёргать его на каждом запросе (особенно когда у Groq кончились токены за сутки).
+# DeepSeek is the only AI provider, including background analysis and plan jobs.
+# Retired provider settings may remain in deployed .env files but are never used.
 
 def _providers() -> list[dict]:
-    """Список включённых провайдеров по приоритету. Включён = задан ключ."""
+    """Only DeepSeek can be enabled; retired keys cannot restore failover."""
     out: list[dict] = []
-    if settings.CUSTOM_AI_API_KEY and settings.CUSTOM_AI_BASE_URL and settings.CUSTOM_AI_MODEL:
-        out.append({"name": "custom", "base_url": settings.CUSTOM_AI_BASE_URL,
-                    "api_key": settings.CUSTOM_AI_API_KEY, "model": settings.CUSTOM_AI_MODEL})
-    if settings.GROQ_API_KEY:
-        out.append({"name": "groq", "base_url": settings.GROQ_BASE_URL,
-                    "api_key": settings.GROQ_API_KEY, "model": settings.GROQ_MODEL,
-                    "proxy": settings.GROQ_PROXY or None})
     dk = settings.DEEPSEEK_API_KEY
     if dk and dk != "your-deepseek-api-key-here":
         out.append({"name": "deepseek", "base_url": settings.DEEPSEEK_BASE_URL,
                     "api_key": dk, "model": settings.DEEPSEEK_MODEL})
-    if settings.GEMINI_API_KEY:
-        out.append({"name": "gemini", "base_url": settings.GEMINI_BASE_URL,
-                    "api_key": settings.GEMINI_API_KEY, "model": settings.GEMINI_MODEL})
     return out
 
 
@@ -126,78 +113,29 @@ def _client_for(p: dict) -> OpenAI:
     if c is None:
         kwargs = dict(
             api_key=p["api_key"], base_url=p["base_url"],
-            timeout=45.0,     # дефолт OpenAI = 600 сек; зависший запрос не должен морозить воркер
-            max_retries=1,
+            timeout=httpx.Timeout(45.0, connect=5.0),
+            # Application-level plan retries already exist. Do not silently repeat
+            # a timed-out request and double the time the user waits.
+            max_retries=0,
         )
-        # Прокси только для провайдера, у которого он задан (Groq в РФ обходит гео-блок).
-        if p.get("proxy"):
-            kwargs["http_client"] = httpx.Client(proxy=p["proxy"], timeout=45.0)
         c = OpenAI(**kwargs)
         _clients[p["name"]] = c
     return c
 
 
-# Кулдаун упавшего провайдера — в памяти, свой на каждый воркер.
-#
-# 429 у Groq почти всегда означает TPM/RPM-лимит (сбрасывается за секунды-десятки
-# секунд), а не дневной — но сам ответ Groq обычно прямо говорит, сколько ждать
-# ("...Please try again in 3.25s...", + заголовок Retry-After), так что достаём
-# реальное время оттуда вместо того, чтобы гадать. Дневной/месячный лимит
-# встречается редко и опознаётся по тексту ошибки — для него бэкофф подольше.
-_COOLDOWN_RATE_DEFAULT = 60    # 429 без опознанного времени ожидания — короткий бэкофф
-_COOLDOWN_RATE_DAILY   = 900   # 429 с явным упоминанием дневного/месячного лимита
-_COOLDOWN_ERR          = 60    # прочие сбои (не rate-limit) — коротко
-_cooldown_until: dict[str, float] = {}
-
-_RETRY_AFTER_RE = re.compile(r"try again in\s+([\d.]+)\s*s", re.IGNORECASE)
-_DAILY_LIMIT_RE = re.compile(r"per day|tokens per day|requests per day|\bTPD\b|\bRPD\b", re.IGNORECASE)
-
-# Урезанный контекст для Groq (8000 токенов/мин на бесплатном тарифе — полный
-# контекст активного пользователя туда не влезает одним запросом). См. chat_response().
-_GROQ_ACTIVITY_LIMIT = 15
-_GROQ_HISTORY_LIMIT  = 10
-
-
-def _in_cooldown(name: str) -> bool:
-    return time.time() < _cooldown_until.get(name, 0.0)
-
-
-def _is_rate_limit(e: Exception) -> bool:
-    """openai-python оборачивает 429 в RateLimitError с status_code=429 напрямую
-    (не под .response) — оба реальных пути уже надёжно покрыты этими двумя
-    проверками. Раньше был ещё фолбэк по подстроке `" 429" in f" {e}"` — убрал:
-    он ничего не покрывал сверх этих двух (для этого SDK), зато мог случайно
-    сработать на любой другой ошибке, где "429" просто встретилось в тексте."""
-    return getattr(e, "status_code", None) == 429 or "RateLimit" in type(e).__name__
-
-
-def _rate_limit_cooldown(e: Exception) -> float:
-    """Сколько ждать после 429. Порядок: заголовок Retry-After → "try again in Xs"
-    в тексте ошибки → явное упоминание дневного/месячного лимита (подольше) →
-    короткий дефолт (обычно это и есть TPM/RPM, а не дневной лимит)."""
-    response = getattr(e, "response", None)
-    header_val = response.headers.get("retry-after") if response is not None else None
-    if header_val:
-        try:
-            return max(1.0, float(header_val))
-        except ValueError:
-            pass
-    msg = str(e)
-    m = _RETRY_AFTER_RE.search(msg)
-    if m:
-        try:
-            return max(1.0, float(m.group(1)))
-        except ValueError:
-            pass
-    if _DAILY_LIMIT_RE.search(msg):
-        return _COOLDOWN_RATE_DAILY
-    return _COOLDOWN_RATE_DEFAULT
-
-
-def _set_cooldown(name: str, e: Exception) -> None:
-    cooldown = _rate_limit_cooldown(e) if _is_rate_limit(e) else _COOLDOWN_ERR
-    _cooldown_until[name] = time.time() + cooldown
-    logger.warning("Провайдер '%s' в кулдауне на %.0fс", name, cooldown)
+def _create(client: OpenAI, **kwargs):
+    """Measure every AI request without logging prompts or credentials."""
+    started = time.monotonic()
+    response = None
+    try:
+        response = client.chat.completions.create(**kwargs)
+        return response
+    finally:
+        usage = getattr(response, "usage", None)
+        logger.info("ai_request model=%s elapsed_s=%.2f status=%s prompt_tokens=%s completion_tokens=%s",
+                    kwargs.get("model"), time.monotonic() - started,
+                    "ok" if response is not None else "error",
+                    getattr(usage, "prompt_tokens", None), getattr(usage, "completion_tokens", None))
 
 
 async def _acreate(client: OpenAI, **kwargs):
@@ -206,70 +144,28 @@ async def _acreate(client: OpenAI, **kwargs):
     Sync-клиент OpenAI делает обычный сетевой запрос, который в `async def`-эндпоинте
     блокировал бы весь event loop (а значит и все остальные запросы при --workers 1).
     """
-    return await asyncio.to_thread(client.chat.completions.create, **kwargs)
-
-
-def _ordered_providers(prefer: str | None = None) -> list[dict]:
-    """Провайдеры по приоритету; в кулдауне — в самый конец (пробуем как крайний
-    вариант, а не пропускаем совсем, чтобы не остаться без ответа).
-
-    prefer: имя провайдера, который должен идти первым для ЭТОГО конкретного
-    запроса (см. chat_response — Premium получает полный контекст напрямую в
-    DeepSeek, Basic идёт в Groq и на DeepSeek падает только при сбое). Кулдаун
-    всё равно приоритетнее prefer — упавший недавно провайдер не станет первым
-    только потому, что его предпочли."""
-    ps = _providers()
-    if prefer:
-        ps = sorted(ps, key=lambda p: 0 if p["name"] == prefer else 1)
-    return [p for p in ps if not _in_cooldown(p["name"])] + [p for p in ps if _in_cooldown(p["name"])]
-
-
-_GEMINI_THINKING_HEADROOM = 1500
+    return await asyncio.to_thread(_create, client, **kwargs)
 
 
 def _chat_kwargs(p, messages, max_tokens, temperature, response_format):
-    kwargs = dict(model=p["model"], messages=messages, max_tokens=max_tokens, temperature=temperature)
-    if p["name"] == "gemini":
-        # «Думающая» модель: токены рассуждения входят в max_tokens, без запаса ответ
-        # обрывается на полуслове (наблюдалось: обрезанный JSON плана).
-        kwargs["max_tokens"] = max_tokens + _GEMINI_THINKING_HEADROOM
-        if settings.GEMINI_REASONING_EFFORT:
-            # не входит в типизированную сигнатуру openai-SDK — передаём через extra_body
-            kwargs["extra_body"] = {"reasoning_effort": settings.GEMINI_REASONING_EFFORT}
+    kwargs = dict(model=p["model"], messages=messages, max_tokens=max_tokens,
+                  temperature=temperature, extra_body={"thinking": {"type": "disabled"}})
     if response_format is not None:
         kwargs["response_format"] = response_format
-        if p["name"] == "groq":
-            # Groq-хостинг GPT-OSS в JSON-режиме иногда подмешивает reasoning-текст
-            # прямо в content — json.loads() на нашей стороне падает, а сам Groq
-            # отдаёт 400 json_validate_failed ещё до того, как ответ до нас доходит.
-            # include_reasoning не входит в типизированную сигнатуру openai-SDK,
-            # поэтому — через extra_body (см. docs Groq по GPT-OSS reasoning).
-            kwargs["extra_body"] = {"include_reasoning": False}
     return kwargs
 
 
 async def _chat(messages: list[dict], max_tokens: int, temperature: float,
                 response_format: dict | None = None, compact_messages: list[dict] | None = None,
                 prefer: str | None = None):
-    """Асинхронный чат-запрос с failover. Порядок провайдеров — см. _ordered_providers
-    (prefer). При сбое провайдера — к следующему; упавший уходит в кулдаун. Все
-    упали → пробрасываем (вызывающий код уходит в свой stub).
-
-    compact_messages: усечённый вариант messages (меньше история чата/тренировок) —
-    для Groq, у которого на бесплатном тарифе жёсткий потолок 8000 токенов/мин, и
-    полный контекст активного пользователя туда просто не влезает одним запросом
-    (уходит 413 Payload Too Large ещё до попытки обработки). DeepSeek получает
-    полный messages как обычно — сокращаем контекст только там, где это реально
-    вынужденно, а не для всех подряд."""
+    """DeepSeek request. Legacy prefer/compact_messages arguments are ignored."""
     last_exc: Exception | None = None
-    for p in _ordered_providers(prefer):
-        use_messages = compact_messages if (p["name"] == "groq" and compact_messages is not None) else messages
+    for p in _providers():
         try:
-            return await _acreate(_client_for(p), **_chat_kwargs(p, use_messages, max_tokens, temperature, response_format))
+            return await _acreate(_client_for(p), **_chat_kwargs(p, messages, max_tokens, temperature, response_format))
         except Exception as e:
             last_exc = e
-            _set_cooldown(p["name"], e)
-            logger.warning("AI провайдер '%s' упал (%s) — пробуем следующий", p["name"], e)
+            logger.warning("AI provider '%s' failed (%s); no provider fallback", p["name"], type(e).__name__)
     raise last_exc if last_exc else RuntimeError("нет настроенных AI-провайдеров")
 
 
@@ -278,13 +174,12 @@ def _chat_sync(messages: list[dict], max_tokens: int, temperature: float,
     """Синхронный вариант _chat — для фоновых задач (analyze_*), которые сами
     выполняются в отдельном потоке и не могут await'ить."""
     last_exc: Exception | None = None
-    for p in _ordered_providers():
+    for p in _providers():
         try:
-            return _client_for(p).chat.completions.create(**_chat_kwargs(p, messages, max_tokens, temperature, response_format))
+            return _create(_client_for(p), **_chat_kwargs(p, messages, max_tokens, temperature, response_format))
         except Exception as e:
             last_exc = e
-            _set_cooldown(p["name"], e)
-            logger.warning("AI провайдер '%s' упал (%s) — пробуем следующий", p["name"], e)
+            logger.warning("AI provider '%s' failed (%s); no provider fallback", p["name"], type(e).__name__)
     raise last_exc if last_exc else RuntimeError("нет настроенных AI-провайдеров")
 
 
@@ -322,9 +217,7 @@ def local_today(user: User):
 def _build_user_context(user: User, db: Session, activity_limit: int = 60) -> str:
     """Собирает контекст пользователя в текстовый блок для системного промпта.
 
-    activity_limit: сколько последних тренировок включать в историю — по умолчанию
-    60, но для Groq (жёсткий потолок 8000 токенов/мин на бесплатном тарифе) вызывающий
-    код запрашивает урезанную версию, см. _chat()/chat_response()."""
+    activity_limit: сколько последних тренировок включать в историю (по умолчанию 60)."""
     today = local_today(user)
     lines = [
         f"=== СЕГОДНЯ: {today.strftime('%d.%m.%Y')} ({['Пн','Вт','Ср','Чт','Пт','Сб','Вс'][today.weekday()]}) ===",
@@ -505,8 +398,7 @@ def _build_history(messages: list[ChatMessage], limit: int = 20) -> list[dict]:
     сгенерированного моделью, и дата дублируется с каждым ходом (было замечено
     в проде: "[05.07.2026] [05.07.2026] [05.07.2026] ...").
 
-    limit: по умолчанию 20 (~10 ходов), но для Groq (8000 токенов/мин на бесплатном
-    тарифе) вызывающий код запрашивает урезанную версию — см. chat_response()."""
+    limit: по умолчанию 20 (~10 ходов)."""
     result = []
     for m in messages[-limit:]:
         role = "user" if m.role == "user" else "assistant"
@@ -592,32 +484,7 @@ async def chat_response(
     messages += _build_history(history)
     messages.append({"role": "user", "content": outgoing_user_message})
 
-    # Компактный вариант — специально для Groq (см. _chat()): полный context/history
-    # выше у активного пользователя легко уходит за 8000 токенов/мин (потолок Groq
-    # на бесплатном тарифе), запрос отклоняется целиком (413) ещё до обработки.
-    # DeepSeek получает messages целиком как обычно, если Groq не справился.
-    compact_context = _build_user_context(user, db, activity_limit=_GROQ_ACTIVITY_LIMIT)
-    compact_system  = f"{SYSTEM_PROMPT}\n{lang_instruction}\n\n{compact_context}"
-    compact_messages = [{"role": "system", "content": compact_system}]
-    compact_messages += _build_history(history, limit=_GROQ_HISTORY_LIMIT)
-    compact_messages.append({"role": "user", "content": outgoing_user_message})
-
-    # Premium — сразу в DeepSeek с полным контекстом (см. messages выше), Basic —
-    # в Groq с урезанным (compact_messages); сбой первого провайдера всё равно
-    # уходит на второй (см. _ordered_providers/prefer) — это не "либо-либо", а
-    # приоритет с graceful fallback в обе стороны. db не передаём — не нужен
-    # ленивый сброс истёкшего флага здесь (db.close() ниже всё равно откатит
-    # незакоммиченный flush), нужен только сам факт для выбора провайдера.
-    premium = _is_premium_active(user)
-    prefer = "deepseek" if premium else "groq"
-
-    # Отдаём соединение обратно в пул на время ожидания DeepSeek (до 45с) —
-    # без этого оно простаивало бы занятым весь запрос, и под несколько
-    # одновременных AI-запросов пул мог исчерпаться, тормозя обычные быстрые
-    # эндпоинты. Всё нужное из db уже прочитано выше в context/history — после
-    # close() сессия остаётся рабочей, просто возьмёт новое соединение при
-    # следующем обращении (вызывающий код чата коммитит перед этим await, так
-    # что откатывать здесь нечего).
+    # Release the DB connection before waiting for DeepSeek.
     db.close()
 
     note = ""
@@ -627,7 +494,6 @@ async def chat_response(
         try:
             resp = await _chat(
                 messages=messages + extra, max_tokens=800, temperature=0.7,
-                compact_messages=compact_messages + extra, prefer=prefer,
                 response_format={"type": "json_object"},
             )
         except Exception as e:

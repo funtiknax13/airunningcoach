@@ -498,10 +498,12 @@ async def respond(user: User, db: Session, history: list[ChatMessage], lang: str
         for step in range(max(1, min(settings.COACH_AGENT_MAX_STEPS, 8))):
             # All tool reads are serialized to JSON before releasing the connection.
             db.close()
+            step_started = time.monotonic()
             response = await asyncio.wait_for(_completion(messages), timeout=max(0.1, TURN_TIMEOUT - (time.monotonic() - started)))
             usage = response.usage
-            logger.info("coach_agent step=%s user=%s prompt_tokens=%s completion_tokens=%s",
-                        step, user.id, getattr(usage, "prompt_tokens", 0), getattr(usage, "completion_tokens", 0))
+            logger.info("coach_agent step=%s user=%s elapsed_s=%.2f total_s=%.2f prompt_tokens=%s completion_tokens=%s",
+                        step, user.id, time.monotonic() - step_started, time.monotonic() - started,
+                        getattr(usage, "prompt_tokens", 0), getattr(usage, "completion_tokens", 0))
             message = response.choices[0].message
             messages.append(message.model_dump(exclude_none=True))
             if not message.tool_calls:
@@ -515,7 +517,10 @@ async def respond(user: User, db: Session, history: list[ChatMessage], lang: str
                 calls += 1
                 if calls > MAX_CALLS:
                     raise RuntimeError("Agent tool budget exhausted")
+                tool_started = time.monotonic()
                 result = tools.execute(call.function.name, call.function.arguments)
+                logger.info("coach_agent tool=%s user=%s elapsed_s=%.2f",
+                            call.function.name, user.id, time.monotonic() - tool_started)
                 encoded = pack(result)
                 # Tools never return GPS tracks; cap unusual legacy analysis blobs too.
                 if len(encoded) > 30000:
@@ -523,7 +528,7 @@ async def respond(user: User, db: Session, history: list[ChatMessage], lang: str
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": encoded})
         raise RuntimeError("Agent step budget exhausted")
     except Exception:
-        logger.exception("coach_agent failed user=%s", user.id)
+        logger.exception("coach_agent failed user=%s elapsed_s=%.2f", user.id, time.monotonic() - started)
         return Result("Не удалось закончить проверку. Календарь не изменён; попробуй ещё раз."
                       if lang != "en" else "Could not finish the check. Your calendar has not changed. Please try again.",
                       unavailable=True)

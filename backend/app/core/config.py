@@ -31,13 +31,12 @@ class Settings(BaseSettings):
     VAPID_PRIVATE_KEY: str = ""
     VAPID_CLAIMS_EMAIL: str = "mailto:running.coach.mail@gmail.com"
 
-    # AI-провайдеры: Groq — основной, DeepSeek — на подхвате (failover при 429/сбое).
-    # Оба OpenAI-совместимые. Провайдер «включён», если задан его ключ.
+    # Retired provider settings are accepted for compatibility with existing .env
+    # files. Only DEEPSEEK_* settings are used by application AI services.
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "llama-3.3-70b-versatile"
     GROQ_BASE_URL: str = "https://api.groq.com/openai/v1"
-    # Прокси ТОЛЬКО для Groq (сервер в РФ → гео-блок Groq). Пусто = напрямую.
-    # Форматы: http://user:pass@host:port или socks5://host:port (нужен httpx[socks]).
+    # Retired; does not configure a proxy for DeepSeek.
     GROQ_PROXY: str = ""
 
     DEEPSEEK_API_KEY: str = ""
@@ -47,18 +46,13 @@ class Settings(BaseSettings):
     # All chat users use the agent; only its computational budget is configurable.
     COACH_AGENT_MAX_STEPS: int = 6
 
-    # Gemini через OpenAI-совместимый эндпоинт Google — третий провайдер (после Groq и
-    # DeepSeek). Включён, если задан GEMINI_API_KEY; модель настраивается переменной.
-    # Любой OpenAI-совместимый провайдер (прокси/роутер): включён, если заданы ключ и
-    # base_url. При наличии идёт ПЕРВЫМ — удобно для проверки без лимитов бесплатных тарифов.
+    # Retired custom/Gemini provider configuration; ignored by AI services.
     CUSTOM_AI_API_KEY: str = ""
     CUSTOM_AI_BASE_URL: str = ""
     CUSTOM_AI_MODEL: str = ""
 
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-3.6-flash"
-    # Gemini 3.x — «думающая» модель: без ограничения рассуждение съедает max_tokens и
-    # ответ обрывается до JSON. none/minimal/low/medium/high; пусто = не передавать.
     GEMINI_REASONING_EFFORT: str = "low"
     GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
 

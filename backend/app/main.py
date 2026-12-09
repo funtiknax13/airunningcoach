@@ -1,4 +1,5 @@
 # app/main.py
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -6,6 +7,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
+
+# Uvicorn configures its own loggers, not application INFO records. Keep AI timing
+# visible in container logs without enabling verbose SDK/HTTP logging.
+logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s %(message)s")
+for _ai_logger in ("app.services.ai_agent", "app.services.coach_agent"):
+    logging.getLogger(_ai_logger).setLevel(logging.INFO)
 
 from app.routers import auth, activities, goals, training, chat, ai_insights, payments, support, admin_support, admin_analytics, tools, push, achievements
 from app.core.config import settings
