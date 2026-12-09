@@ -30,7 +30,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css" media="print" onload="this.media='all'">
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="/map-assets/maps.css">
   <noscript>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
@@ -87,9 +87,7 @@
     .type-pill{margin-left:4px;font-size:0.68rem;font-weight:700;text-transform:none;color:var(--text-2);background:var(--surface);border:1px solid var(--border);border-radius:99px;padding:2px 9px}
     .narrative-text{font-size:0.92rem;line-height:1.65;color:var(--text-2)}
     .narrative-text strong{color:var(--text)}
-    /* position+z-index — иначе внутренние Leaflet-панели (z-index 200-700 в их
-       собственном CSS) сравниваются глобально с z-index sticky-навбара (50) и
-       всплывают НАД ним при скролле; так карта остаётся в своём стек-контексте. */
+    /* Изолируем панели карты от sticky-навбара и других элементов страницы. */
     .map-card{position:relative;z-index:0;border:1px solid var(--border);border-radius:var(--r-lg);overflow:hidden;margin:20px 0}
     #analysis-map{height:320px;width:100%;background:var(--surface-2)}
     .rec-note{margin-top:10px;font-size:0.82rem;color:var(--text-3)}
@@ -242,7 +240,7 @@
   <p>© 2026 AIRunningCoach. Тренируйтесь умнее каждый день.</p>
   <nav class="footer-links"><a href="/">Главная</a><a href="/blog/">Блог</a><a href="/tools/">Инструменты</a><a href="/privacy/">Конфиденциальность</a><a href="/terms/">Условия использования</a><a href="/sitemap.xml" rel="nofollow">Sitemap</a></nav>
 </footer>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/map-assets/maps.js"></script>
 <script>
 (function(){var s=localStorage.getItem('theme'),p=window.matchMedia('(prefers-color-scheme: dark)').matches,d=s?s==='dark':p;if(d){document.documentElement.setAttribute('data-theme','dark');upd(true);}})();
 function toggleTheme(){var d=document.documentElement.getAttribute('data-theme')==='dark';if(d){document.documentElement.removeAttribute('data-theme');localStorage.setItem('theme','light');upd(false);}else{document.documentElement.setAttribute('data-theme','dark');localStorage.setItem('theme','dark');upd(true);}}
@@ -452,47 +450,11 @@ function renderChart(containerId, title, unit, points, color, opts) {
 // ── Карта: полилиния, окрашенная по относительному темпу (как в прототипе) ──
 var _mapInstance = null;
 function renderMap(points) {
-  var mapWrap = document.getElementById('map-wrap');
-  mapWrap.innerHTML = '<div class="map-card"><div id="analysis-map"></div></div>';
   if (_mapInstance) { _mapInstance.remove(); _mapInstance = null; }
+  document.getElementById('map-wrap').innerHTML = '<div class="map-card"><div id="analysis-map"></div></div>';
   if (!points.length) return;
-
-  _mapInstance = L.map('analysis-map', { zoomControl: true, attributionControl: true });
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-    maxZoom: 20, subdomains: 'abcd',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
-  }).addTo(_mapInstance);
-
-  var paces = [], segPaces = [null];
-  for (var i = 1; i < points.length; i++) {
-    var dDistKm = points[i].dist - points[i-1].dist;
-    var dTsec = (points[i].t || 0) - (points[i-1].t || 0);
-    var pace = (dTsec > 0 && dDistKm > 0) ? (dTsec/60)/dDistKm : null;
-    segPaces.push(pace);
-    if (pace != null) paces.push(pace);
-  }
-  paces.sort(function(a,b){return a-b;});
-  function quantile(q) { return paces.length ? paces[Math.min(paces.length-1, Math.floor(q*paces.length))] : 0; }
-  var q20 = quantile(0.2), q40 = quantile(0.4), q60 = quantile(0.6), q80 = quantile(0.8);
-  var ramp = ['#C2440E', '#F85C1E', '#F8834B', '#FBB489', '#FDE4D3'];
-  function bucketColor(p) {
-    if (p == null) return ramp[2];
-    if (p <= q20) return ramp[0]; if (p <= q40) return ramp[1]; if (p <= q60) return ramp[2]; if (p <= q80) return ramp[3];
-    return ramp[4];
-  }
-
-  var bounds = [];
-  for (var j = 1; j < points.length; j++) {
-    var seg = [[points[j-1].lat, points[j-1].lon], [points[j].lat, points[j].lon]];
-    L.polyline(seg, { color: bucketColor(segPaces[j]), weight: 4, opacity: 0.95, lineCap: 'round', lineJoin: 'round' }).addTo(_mapInstance);
-    bounds.push(seg[0], seg[1]);
-  }
-  if (bounds.length) {
-    L.circleMarker([points[0].lat, points[0].lon], { radius: 7, color: '#fff', weight: 2, fillColor: '#16A34A', fillOpacity: 1 }).addTo(_mapInstance).bindTooltip('Старт');
-    L.circleMarker([points[points.length-1].lat, points[points.length-1].lon], { radius: 7, color: '#fff', weight: 2, fillColor: '#DC2626', fillOpacity: 1 }).addTo(_mapInstance).bindTooltip('Финиш');
-    _mapInstance.fitBounds(bounds, { padding: [24, 24] });
-  }
-  setTimeout(function(){ if (_mapInstance) _mapInstance.invalidateSize(); }, 60);
+  try { _mapInstance = RunningMaps.createTrackMap('analysis-map', points); }
+  catch (error) { console.error('Map initialization failed', error); }
 }
 
 function renderResult(data) {
@@ -531,7 +493,7 @@ function renderResult(data) {
     narrativeWrap.innerHTML = '';
   }
 
-  // Показываем контейнер результатов ДО инициализации карты — Leaflet должен
+  // Показываем контейнер результатов ДО инициализации карты — MapLibre должен
   // мерить реальные, а не нулевые (display:none) размеры контейнера, иначе
   // fitBounds считает зум по 0-пиксельному вьюпорту и карта улетает на zoom 20
   // в случайную точку (пустые/неверные тайлы).

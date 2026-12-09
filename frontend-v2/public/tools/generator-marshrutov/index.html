@@ -29,7 +29,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="/map-assets/maps.css">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
 <style>
 :root{
@@ -387,7 +387,7 @@ input[type=range]::-moz-range-thumb{width:19px;height:19px;border-radius:50%;bac
   </div>
 </div>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/map-assets/maps.js"></script>
 <script>
 var SPEED = { run:11, walk:5.5, bike:22 }; // км/ч для оценки времени
 var state = { mode:'run', terrain:'city', noSteps:false, start:null, finish:null, km:10, arm:'start', seed:1, coords:null, distM:0 };
@@ -404,33 +404,25 @@ upd(document.documentElement.getAttribute('data-theme')==='dark');
   else { el.innerHTML='<a href="/?login=1" class="btn btn-ghost btn-sm">Войти</a><a href="/?register=1&utm_source=tools&utm_medium=nav&utm_campaign=generator-marshrutov" class="btn btn-primary btn-sm">Попробовать</a>'; } })();
 
 // ── Map ─────────────────────────────────────────────────────────────────────
-var map = L.map('map',{zoomControl:true,attributionControl:true}).setView([55.751244,37.618423],13);
-// Basemap CARTO Voyager без API-ключа (бесплатно): показывает здания/кварталы,
-// парки и воду, но остаётся чистым. Тёмная тема — тот же слой, инвертированный
-// CSS-фильтром (см. .leaflet-tile-pane выше), поэтому свапать слои не нужно.
-var CARTO_ATTR='© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>';
-L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-  {maxZoom:20,subdomains:'abcd',attribution:CARTO_ATTR}).addTo(map);
-
-var startMarker=null, finishMarker=null, routeLine=null, routeGlow=null;
-function pinIcon(color){ return L.divIcon({className:'', html:
-  '<div style="width:26px;height:26px;border-radius:50% 50% 50% 0;background:'+color+';transform:rotate(-45deg);'+
-  'border:3px solid #fff;box-shadow:0 3px 8px rgba(0,0,0,.35)"></div>', iconSize:[26,26], iconAnchor:[13,24]}); }
-
-map.on('click', function(e){ setPoint(state.arm, e.latlng.lat, e.latlng.lng); });
+var runningMap = RunningMaps.createMap('map');
+var map = runningMap.map;
+var startMarker=null, finishMarker=null;
+map.on('click', function(e){ setPoint(state.arm, e.lngLat.lat, e.lngLat.lng); });
 
 function setPoint(which, lat, lng){
   if(which==='start'){
     state.start={lat:lat,lng:lng};
-    if(startMarker) startMarker.setLatLng([lat,lng]);
-    else { startMarker=L.marker([lat,lng],{icon:pinIcon('#F85C1E'),draggable:true}).addTo(map);
-      startMarker.on('dragend',function(ev){var p=ev.target.getLatLng(); state.start={lat:p.lat,lng:p.lng}; label('start',p.lat,p.lng);}); }
+    if(startMarker) startMarker.setLngLat([lng,lat]);
+    else { startMarker=runningMap.marker([lng,lat],'#F85C1E','Start',function(lat,lng){
+      state.start={lat:lat,lng:lng}; label('start',lat,lng);
+    }); }
     label('start',lat,lng);
   } else {
     state.finish={lat:lat,lng:lng};
-    if(finishMarker) finishMarker.setLatLng([lat,lng]);
-    else { finishMarker=L.marker([lat,lng],{icon:pinIcon('#111827'),draggable:true}).addTo(map);
-      finishMarker.on('dragend',function(ev){var p=ev.target.getLatLng(); state.finish={lat:p.lat,lng:p.lng}; label('finish',p.lat,p.lng);}); }
+    if(finishMarker) finishMarker.setLngLat([lng,lat]);
+    else { finishMarker=runningMap.marker([lng,lat],'#111827','Finish',function(lat,lng){
+      state.finish={lat:lat,lng:lng}; label('finish',lat,lng);
+    }); }
     label('finish',lat,lng);
   }
   refreshMode();
@@ -451,12 +443,12 @@ function refreshMode(){
 function arm(which){ state.arm=which; $('arm-start').classList.toggle('armed',which==='start'); $('arm-finish').classList.toggle('armed',which==='finish'); toast(which==='start'?'Кликните по карте — поставим старт':'Кликните по карте — поставим финиш'); }
 $('arm-start').onclick=function(){ arm('start'); };
 $('arm-finish').onclick=function(){ arm('finish'); };
-$('clear-finish').onclick=function(){ state.finish=null; if(finishMarker){map.removeLayer(finishMarker);finishMarker=null;}
+$('clear-finish').onclick=function(){ state.finish=null; if(finishMarker){finishMarker.remove();finishMarker=null;}
   $('finish-name').textContent='Финиш (необязательно)'; $('finish-coord').textContent='без финиша — построим петлю'; refreshMode(); };
 $('geo-start').onclick=function(){
   if(!navigator.geolocation){ toast('Геолокация недоступна',true); return; }
   toast('Определяем местоположение…');
-  navigator.geolocation.getCurrentPosition(function(p){ setPoint('start',p.coords.latitude,p.coords.longitude); map.setView([p.coords.latitude,p.coords.longitude],14); },
+  navigator.geolocation.getCurrentPosition(function(p){ setPoint('start',p.coords.latitude,p.coords.longitude); map.jumpTo({center:[p.coords.longitude,p.coords.latitude],zoom:14}); },
     function(){ toast('Не удалось определить местоположение',true); }, {enableHighAccuracy:true,timeout:8000});
 };
 
@@ -514,12 +506,7 @@ async function generate(){
 
 function drawRoute(data, loop){
   var coords = data.coords; state.coords=coords; state.distM=data.distance_m||0;
-  var latlngs = coords.map(function(c){return [c[1],c[0]];});
-  if(routeLine) map.removeLayer(routeLine);
-  if(routeGlow) map.removeLayer(routeGlow);
-  routeGlow = L.polyline(latlngs,{color:'#F85C1E',weight:11,opacity:.22,lineJoin:'round'}).addTo(map);
-  routeLine = L.polyline(latlngs,{color:'#F85C1E',weight:5,opacity:1,lineJoin:'round',lineCap:'round'}).addTo(map);
-  map.fitBounds(routeLine.getBounds(),{padding:[60,60]});
+  runningMap.setRoute(coords);
 
   var dist = (data.distance_m||0)/1000;
   var asc  = data.ascent!=null ? Math.round(data.ascent) : null;

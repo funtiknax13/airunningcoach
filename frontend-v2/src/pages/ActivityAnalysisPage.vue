@@ -128,11 +128,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRoute, RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import L from 'leaflet'
-import 'leaflet/dist/leaflet.css'
+import { createTrackMap } from '@/maps/core'
+import type { RunningMap } from '@/maps/core'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TrackChart from '@/components/activities/TrackChart.vue'
 import { activitiesApi } from '@/api'
@@ -143,24 +143,27 @@ const route = useRoute()
 const { locale } = useI18n()
 const ruEn = (ru: string, en: string) => (locale.value === 'ru' ? ru : en)
 
-const id = Number(route.params.id)
 const detail = ref<ActivityDetail | null>(null)
 const loading = ref(false)
 const mapEl = ref<HTMLElement | null>(null)
-let mapInstance: L.Map | null = null
+let mapInstance: RunningMap | null = null
+let loadId = 0
 
 onMounted(load)
 async function load() {
+  const requestId = ++loadId
   loading.value = true
   try {
-    detail.value = await activitiesApi.detail(id)
+    const result = await activitiesApi.detail(Number(route.params.id))
+    if (requestId !== loadId) return
+    detail.value = result
   } finally {
-    loading.value = false
+    if (requestId === loadId) loading.value = false
   }
   // loading=false должен успеть отрендериться (переключить v-if на ветку с #analysis-map)
   // ДО renderMap() — иначе mapEl ещё null, а карта так и останется пустой.
   await nextTick()
-  renderMap()
+  if (requestId === loadId) renderMap()
 }
 
 const startDateTime = computed(() => {
@@ -212,51 +215,18 @@ const fastBands = computed(() =>
 
 // ── Карта: полилиния, окрашенная по относительному темпу ────────────────────
 function renderMap() {
+  mapInstance?.remove()
+  mapInstance = null
   if (!mapEl.value || !points.value.length) return
-  if (mapInstance) { mapInstance.remove(); mapInstance = null }
-
-  mapInstance = L.map(mapEl.value, { zoomControl: true, attributionControl: true })
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-    maxZoom: 20, subdomains: 'abcd',
-    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>',
-  }).addTo(mapInstance)
-
-  const pts = points.value
-  const paces: number[] = []
-  const segPaces: (number | null)[] = [null]
-  for (let i = 1; i < pts.length; i++) {
-    const dDistKm = pts[i].dist - pts[i - 1].dist
-    const dTsec = (pts[i].t ?? 0) - (pts[i - 1].t ?? 0)
-    const pace = dTsec > 0 && dDistKm > 0 ? (dTsec / 60) / dDistKm : null
-    segPaces.push(pace)
-    if (pace != null) paces.push(pace)
+  try {
+    mapInstance = createTrackMap(mapEl.value, points.value,
+      ruEn('Старт', 'Start'), ruEn('Финиш', 'Finish'))
+  } catch (error) {
+    console.error('Map initialization failed', error)
   }
-  paces.sort((a, b) => a - b)
-  const quantile = (q: number) => (paces.length ? paces[Math.min(paces.length - 1, Math.floor(q * paces.length))] : 0)
-  const q20 = quantile(0.2), q40 = quantile(0.4), q60 = quantile(0.6), q80 = quantile(0.8)
-  const ramp = ['#C2440E', '#F85C1E', '#F8834B', '#FBB489', '#FDE4D3'] // тёмный (быстро) → светлый (медленно)
-  const bucketColor = (p: number | null) => {
-    if (p == null) return ramp[2]
-    if (p <= q20) return ramp[0]; if (p <= q40) return ramp[1]; if (p <= q60) return ramp[2]; if (p <= q80) return ramp[3]
-    return ramp[4]
-  }
-
-  const bounds: L.LatLngExpression[] = []
-  for (let i = 1; i < pts.length; i++) {
-    const seg: L.LatLngExpression[] = [[pts[i - 1].lat, pts[i - 1].lon], [pts[i].lat, pts[i].lon]]
-    L.polyline(seg, { color: bucketColor(segPaces[i]), weight: 4, opacity: 0.95, lineCap: 'round', lineJoin: 'round' }).addTo(mapInstance!)
-    bounds.push(seg[0], seg[1])
-  }
-
-  if (bounds.length) {
-    L.circleMarker([pts[0].lat, pts[0].lon], { radius: 7, color: '#fff', weight: 2, fillColor: '#16A34A', fillOpacity: 1 })
-      .addTo(mapInstance).bindTooltip(ruEn('Старт', 'Start'))
-    L.circleMarker([pts[pts.length - 1].lat, pts[pts.length - 1].lon], { radius: 7, color: '#fff', weight: 2, fillColor: '#DC2626', fillOpacity: 1 })
-      .addTo(mapInstance).bindTooltip(ruEn('Финиш', 'Finish'))
-    mapInstance.fitBounds(bounds as L.LatLngBoundsExpression, { padding: [24, 24] })
-  }
-  setTimeout(() => mapInstance?.invalidateSize(), 60)
 }
+
+onBeforeUnmount(() => { ++loadId; mapInstance?.remove(); mapInstance = null })
 
 watch(() => route.params.id, load)
 </script>

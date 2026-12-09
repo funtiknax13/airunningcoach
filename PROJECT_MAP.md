@@ -1,5 +1,16 @@
 # Карта проекта AIRunningCoach
 
+Обновление карт 2026-12-09: сайт использует MapLibre GL JS и OpenFreeMap вместо
+Leaflet/CARTO. Общая реализация — `frontend-v2/src/maps/core.ts`: маршруты,
+цветные треки, маркеры, светлая/тёмная подложка и обработка её недоступности.
+Её используют `ActivityAnalysisPage.vue` и два публичных инструмента
+`analiz-gpx-fit` / `generator-marshrutov`. Ключ для подложки не нужен;
+маршрутизация остаётся через серверный ORS. Standalone-прототипы вне
+`frontend-v2/` и Flutter-клиент этим изменением не перенесены.
+`predev`/`prebuild` собирают общий IIFE-бандл в игнорируемый `public/map-assets/`.
+После Vite `version-map-assets.mjs` добавляет хеши к именам публичных JS/CSS
+и обновляет ссылки в собранных HTML, чтобы браузерный кеш не удерживал старые карты.
+
 Обновление 2026-11-16: чат всех пользователей использует агентный путь в
 `backend/app/services/coach_agent.py`, без флагов включения и списков аккаунтов.
 Инструменты читают данные и готовят проверенное
@@ -76,7 +87,7 @@ flowchart LR
 | Вход и профиль | `LandingPage`, `auth/AuthPage`, `auth/AuthCard`, `AuthCallbackPage`, `OnboardingPage`, `ProfileModal` → `auth` → `authApi` | `/auth` → `routers/auth.py`, `auth.py`, `dependencies.py`; email, ALTCHA, Google OAuth |
 | Дашборд | `DashboardPage`, `WeeklyVolumeChart`, `WorkoutMeta` → activities/goals/training/insights | `/activities/stats`, `/training/workouts`, `/goals`, `/ai-insights/dashboard` |
 | Пробежки | `ActivitiesPage` → `ActivityList` → `ActivityCard` / `ActivityModal` / `ActivityDetail` → `activities` | `/activities` → парсеры GPX/FIT, safe_fetch, workout_verification, achievements, plan_service, ai_agent |
-| Детальный разбор | `ActivityAnalysisPage` → `TrackChart`, Leaflet, `utils/activityNarrative.ts`; прямой `activitiesApi.detail` | `/activities/{id}/detail` → сохранённые track_points, splits, laps, analysis |
+| Детальный разбор | `ActivityAnalysisPage` → `TrackChart`, MapLibre (`maps/core.ts`), `utils/activityNarrative.ts`; прямой `activitiesApi.detail` | `/activities/{id}/detail` → сохранённые track_points, splits, laps, analysis |
 | План | `TrainingPage`, `WorkoutMeta` → `WorkoutSegments`, `PlanDataModal`; store `training` | `/training` → ai_agent, plan_service, plan_ai, planner, plan_format, zones, workout_verification |
 | Цели | `GoalsPage` → `GoalList` → `GoalCard` / `GoalModal` → `goals` | `/goals` → `Goal`; цели читаются генератором плана и AI-контекстом |
 | Тренер | `CoachPage`, `ChatPlanProposal`, также компонент `ChatBox` → `chat` | `/chat` → ai_agent, chat_prefs, rate_limit; сообщения и черновики в `ChatMessage` |
@@ -173,7 +184,7 @@ flowchart TD
 
 - Backend: из `backend/` установить `requirements.txt`, применить `alembic upgrade head`, запустить `uvicorn app.main:app --reload --port 8000`. Настройки читаются через `core/config.py`; БД по окружению, поддерживается SQLite для локальных сценариев.
 - Веб: из `frontend-v2/` выполнить `npm ci`, `npm run dev` (5173). Vite проксирует API на `VITE_API_TARGET` либо `http://localhost:8000`.
-- Сборка: `npm run build` = `vue-tsc -b` → Vite → `scripts/inject-sw-version.mjs`; результат в `frontend-v2-dist/`, включая файлы `public/`.
+- Сборка: `npm run build` запускает `prebuild` (публичный бандл карт), затем `vue-tsc -b` → Vite → `scripts/version-map-assets.mjs` → `scripts/inject-sw-version.mjs`; результат в `frontend-v2-dist/`, включая файлы `public/`.
 - `public/sw.js`, `__BUILD_ID__` и инъекция версии SW участвуют в обновлении клиентского кеша после деплоя.
 - Основные Compose-сервисы: PostgreSQL 16, backend и Nginx. `backend/entrypoint.sh` применяет миграции и запускает 2 workers.
 - `docker-compose.override.yml` автоматически влияет на обычный локальный Compose-запуск: исходники backend, reload и порт 8000; Nginx использует `nginx/nginx-local.conf`. Оба локальных файла существуют, но исключены через `.gitignore`, поэтому обычный `rg --files` их не показывает. `docker-compose.dev.yml` также ссылается на локальный конфиг. Фактический запуск этих конфигураций не проверялся.

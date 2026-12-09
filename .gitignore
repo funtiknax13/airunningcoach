@@ -6,6 +6,7 @@ __pycache__/
 node_modules/
 frontend-v2/dist/
 frontend-v2-dist/
+frontend-v2/public/map-assets/
 *.pyc
 .DS_Store
 
