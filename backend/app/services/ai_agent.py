@@ -537,16 +537,13 @@ def analyze_new_activity(activity_id: int, user_id: int) -> str:
     тренировок без единого сообщения от тренера."""
     db = SessionLocal()
     try:
-        activity = db.query(Activity).filter(Activity.id == activity_id).first()
+        activity = db.query(Activity).filter(Activity.id == activity_id, Activity.user_id == user_id).first()
         user = db.query(User).filter(User.id == user_id).first()
         if not activity or not user:
             return ""
 
         if _STUB_MODE:
             return _save_unavailable_notice(user, db, "auto_analysis")
-
-        context = _build_user_context(user, db)
-        system = f"{SYSTEM_PROMPT}\nОтвечай на русском языке.\n\n{context}"
 
         type_map = {
             "run": "Пробежка", "ride": "Велотренировка", "walk": "Ходьба",
@@ -575,15 +572,11 @@ def analyze_new_activity(activity_id: int, user_id: int) -> str:
         db.close()
 
         try:
-            resp = _chat_sync(
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": prompt},
-                ],
-                max_tokens=600,
-                temperature=0.7,
-            )
-            raw_content = resp.choices[0].message.content.strip()
+            from app.services import coach_agent
+            result = asyncio.run(coach_agent.analyze_activity(user, db, activity_id, prompt))
+            if result.unavailable:
+                return _save_unavailable_notice(user, db, "auto_analysis")
+            raw_content = result.reply.strip()
             try:
                 parsed = json.loads(raw_content)
                 ai_text = _strip_date_prefix(parsed.get("reply", raw_content).strip())
