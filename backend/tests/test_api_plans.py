@@ -91,11 +91,30 @@ def test_second_generation_is_not_blocked_by_daily_limit_when_ai_unused(client, 
         assert client.post("/api/training/plans/generate?weeks=1", headers=auth(user)).status_code == 200
 
 
-def test_beginner_gets_time_based_run_walk_plan_marked_algo(client, db):
+def test_plan_persistence_keeps_ai_frequency_above_profile(client, db, monkeypatch):
+    from app.services import ai_agent
+    user = make_db_user(db, training_days=3, easy_pace_min_km=7)
+
+    async def chat(**kwargs):
+        import json
+        from types import SimpleNamespace
+        days = [{"workout_type": "easy", "segments": [{"kind": "run", "distance_km": 10}]} for _ in range(7)]
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"plan": days})))])
+
+    monkeypatch.setattr(ai_agent, "_STUB_MODE", False)
+    monkeypatch.setattr(ai_agent, "_chat", chat)
+    response = client.post("/api/training/plans/generate?weeks=1", headers=auth(user))
+    assert response.status_code == 200, response.text
+    assert response.json()["source"] == "ai"
+    rows = db.query(Workout).all()
+    assert len(rows) == 7 and all(w.workout_type == "easy" and w.distance_km == 10 for w in rows)
+
+
+def test_beginner_without_ai_gets_time_based_rules_fallback(client, db):
     user = make_db_user(db, fitness_level="beginner", weekly_km=0.0, training_days=3,
                         running_goal="fitness")
     body = client.post("/api/training/plans/generate?weeks=1", headers=auth(user)).json()
-    assert body["source"] == "algo" and body["reason"] == "beginner"
+    assert body["source"] == "rules" and body["reason"] == "no_ai"
     workouts = client.get("/api/training/workouts", headers=auth(user)).json()
     first = next(w for w in workouts if w["workout_type"] != "rest")
     kinds = [s["kind"] for s in first["plan_structure"]["segments"]]

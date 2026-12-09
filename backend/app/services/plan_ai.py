@@ -1,26 +1,10 @@
-"""ИИ-генератор плана в формате отрезков (plan_format) с проверкой кодом.
+"""AI plan generation with format validation and advisory training guidance.
 
-ИИ выбирает СТРУКТУРУ и ЗОНЫ и пишет короткий комментарий; числа (темп, пульс,
-средний темп) не пишет — их подставляет код по зонам пользователя. Ответ
-проверяется: невалидный формат → один повтор с описанием ошибки → откат на
-алгоритмический планировщик (planner) с честной пометкой.
-
-Жёстко код проверяет только число тренировочных дней (planner.cap_training_days) —
-это контракт с пользователем («сколько дней просил — столько и будет»), а не число
-безопасности. Объём недели, потолок длинной и качественные тренировки ИИ решает сам
-по истории/зонам/чату (см. build_prompt) — код их больше не клипает постфактум:
-такой клип после удачной генерации ИИ бил по превью в чате (числа должны совпадать
-с тем, что реально сохранится) и обесценивал смысл договорённости с тренером.
-planner.enforce_envelope/sanitize_quality (числовой клип чужого плана) больше не
-вызываются на этом пути; алгоритмический фолбэк (rules_outcome) в них не нуждается —
-planner.generate_plan строит план уже внутри лимитов самим устройством формул, без
-постобработки. Функции оставлены как протестированная утилита клипа — на случай,
-если понадобится проверять план из внешнего источника (не ИИ этого модуля).
-
-Соглашение plan_source: 'ai' — составил ИИ; 'rules' — алгоритм ВМЕСТО ИИ (сбой или
-ИИ недоступен, показываем пометку); 'algo' — алгоритм по замыслу (программа для
-начинающих), без пометки о сбое.
+Frequency, distance, intensity and recovery are recommendations for the model,
+not code-enforced limits. Valid AI output is preserved through persistence.
+Invalid format or provider failures fall back to the algorithmic planner.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -123,9 +107,9 @@ def build_prompt(req: pl.PlanRequest, context: str, chat_context: str, lo: int, 
     c = pl.compute_constraints(req)
     rule_days = c["training_days"]
     long_name = _WD_LONG[c["long_run_day"]]
-    quality = ("Тренировки tempo/interval допустимы, но не более одной-двух в неделю и не в разгрузочную неделю."
+    quality = ("Рекомендуется не более одной-двух tempo/interval в неделю, в разгрузочную неделю — без них."
                if c["quality_allowed"] else
-               "Темп и интервалы пока НЕ ставь (данных о темпе бегуна мало) — только easy/long и отдых.")
+               "Рекомендуется пока избегать темпа и интервалов: недостаточно данных о темпе или базе; предпочитай easy/long и отдых.")
     tail = ""
     if prev_tail:
         tail = "\nПредыдущие дни (продолжай логично): " + "; ".join(
@@ -139,10 +123,10 @@ def build_prompt(req: pl.PlanRequest, context: str, chat_context: str, lo: int, 
 
 {_SCHEMA}
 
-ЖЁСТКОЕ ПРАВИЛО (нарушать нельзя, система поправит, если ошибёшься):
-- В каждой календарной неделе (Пн-Вс) — ровно {rule_days} тренировочных дней, остальные "rest". В неполной неделе на краях плана пропорционально меньше.
-
-ОСТАЛЬНОЕ — ориентиры, система их не проверяет и не поправляет: решение целиком на тебе, составь план так, как составил бы хороший тренер.
+СТРОГИЕ РЕКОМЕНДАЦИИ ПО НАГРУЗКЕ, а не технические запреты:
+- Ориентир частоты в полной неделе Пн–Вс — {rule_days} тренировочных дней. Учитывай фактически запрошенную частоту и доступность; допустимы обоснованные исключения, включая 7 дней.
+- По умолчанию разделяй нагрузочные дни (tempo/interval/long) отдыхом или лёгким бегом. При переносе по обстоятельствам оцени фактическую нагрузку и восстановление, при необходимости измени соседние занятия.
+- Все приведённые пороги рекомендательные. Код не обрезает результат. Принимай решение по опыту, цели, истории и самочувствию, а не только по просьбе увеличить нагрузку. Не выдумывай готовность; используй доступные данные и договорённости.
 - Длинная пробежка — раз в неделю, желательно в {long_name}.
 {_weeks_lines(req, lo, hi)}
 - {quality}
@@ -234,8 +218,6 @@ async def generate(req: pl.PlanRequest, *, context: str, chat_context: str,
     """План на req.days дней. Никогда не бросает исключение из-за ИИ: при любом сбое —
     алгоритмический план с пометкой. chat=None или ai_enabled=False — ИИ не используется."""
     constraints = pl.compute_constraints(req)
-    if constraints["beginner"]:
-        return rules_outcome(req, "algo", "beginner")
     if not ai_enabled or chat is None:
         return rules_outcome(req, "rules", "no_ai")
 
@@ -247,11 +229,6 @@ async def generate(req: pl.PlanRequest, *, context: str, chat_context: str,
             prompt = build_prompt(req, context, chat_context, lo, hi, days[-3:])
             days.extend(await _ai_chunk(chat, system, prompt, hi - lo))
             lo = hi
-        # Жёстко код проверяет только число тренировочных дней (контракт с пользователем,
-        # а не числовой клип) — объём, длинную и качественные тренировки ИИ решает сам,
-        # опираясь на историю/зоны/чат (см. build_prompt); это даёт то же качество, что и
-        # прямая генерация без общения с тренером (а не откат к шаблону).
-        days = pl.cap_training_days(days, pl._start_date_dt(req), req.training_days)
         return PlanOutcome(_to_workouts(days, req, "ai"), "ai", None, {"constraints": constraints})
     except AiPlanError as e:
         reason = "invalid" if str(e).startswith("invalid") else "ai_failed"

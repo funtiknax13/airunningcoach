@@ -25,7 +25,6 @@ from app.database import SessionLocal
 from app.models import User, Activity, Goal, Workout, ChatMessage, PlanJob
 from app.services.workout_verification import STATUS_LABELS
 from app.services import chat_prefs, plan_ai, plan_service
-from app.services.planner import cap_training_days as _cap_training_days
 from app.services.zones import fmt_pace as _zone_pace
 
 logger = logging.getLogger(__name__)
@@ -42,9 +41,13 @@ SYSTEM_PROMPT = """\
 - **Hansons Method**: кумулятивная усталость, не бегай «на свежих ногах»
 - **Правило 80/20**: 80% объёма — лёгкий бег, 20% — интенсивный
 
-## Принципы
-- Правило 10%: не повышай объём больше чем на 10% в неделю
-- Длинная пробежка ≤ 30% недельного объёма
+## Строгие рекомендации по нагрузке
+- Все тренировочные пороги — рекомендации для твоего решения, а не технические запреты.
+- Расти постепенно; учитывай медиану полных недель, последнюю неделю и восстановление.
+- Длина занятий, частота, интенсивность и разделение нагрузочных дней зависят от опыта,
+  фактической нагрузки, самочувствия и доступности. По умолчанию разделяй нагрузочные дни.
+- Можно согласовать обоснованное исключение и изменить соседние занятия. Просьба увеличить
+  нагрузку сама по себе не доказывает готовность; при нехватке данных уточняй их.
 - Восстановление = часть тренировки
 
 ## Стиль
@@ -788,12 +791,6 @@ def replace_upcoming_workouts(
     start_date = start.replace(hour=0, minute=0, second=0, microsecond=0)
     end_date = start_date + timedelta(days=horizon_days)
 
-    # Лимит частоты из профиля гарантируем здесь — это единственная точка записи
-    # плана в БД (недельный, месячный по кускам и план из чата).
-    owner = db.get(User, user_id)
-    eff_days = chat_prefs.effective_training_days(owner, chat_prefs.get_pref(db, user_id)) if owner else None
-    workouts_data = _cap_training_days(workouts_data[:horizon_days], start_date, eff_days)
-
     existing = db.query(Workout).filter(
         Workout.user_id == user_id,
         Workout.planned_date >= start_date,
@@ -848,7 +845,7 @@ def _plan_start(user: User, include_today: bool = False) -> datetime:
 
 
 async def generate_plan_outcome(user: User, db: Session, days: int, start: datetime) -> "plan_ai.PlanOutcome":
-    """Единая точка генерации плана: зоны/ограничения из БД -> ИИ в формате отрезков
+    """Единая точка генерации плана: зоны/рекомендации из БД -> ИИ в формате отрезков
     с проверкой кодом -> при сбое алгоритмический план с пометкой (plan_source).
     Не бросает исключений из-за ИИ. Не пишет в БД (см. replace_upcoming_workouts).
 

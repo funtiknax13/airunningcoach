@@ -41,7 +41,7 @@ def test_legacy_flat_easy_shape_is_accepted():
     {"workout_type": "easy", "segments": []},
     {"workout_type": "tempo", "distance_km": 6},                      # у темповой плоской формы нет
     {"workout_type": "easy", "segments": [{"kind": "run"}]},
-    {"workout_type": "easy", "segments": [{"kind": "run", "distance_km": 900}]},
+    {"workout_type": "easy", "segments": [{"kind": "run", "distance_km": -1}]},
     {"workout_type": "easy", "segments": [{"kind": "run", "distance_km": 5, "zone": "warp"}]},
     {"workout_type": "interval", "segments": [{"kind": "intervals", "reps": 6}]},
     {"workout_type": "easy", "segments": [{"kind": "dance", "distance_km": 5}]},
@@ -49,6 +49,25 @@ def test_legacy_flat_easy_shape_is_accepted():
 def test_invalid_days_rejected(raw):
     with pytest.raises(pf.PlanFormatError):
         pf.normalize_day(raw)
+
+
+@pytest.mark.parametrize("segment", [
+    {"kind": "run", "distance_km": 75},
+    {"kind": "run", "duration_min": 400},
+    {"kind": "walk", "duration_min": 240},
+    {"kind": "intervals", "reps": 40, "distance_m": 6000},
+    {"kind": "run_walk", "reps": 40, "run_s": 4000, "walk_s": 2000},
+])
+def test_training_magnitudes_are_not_format_limits(segment):
+    day = pf.normalize_day({"workout_type": "easy", "segments": [segment]})
+    for key, value in segment.items():
+        assert day["segments"][0][key] == value
+
+
+@pytest.mark.parametrize("value", [0, -5, float("nan"), float("inf")])
+def test_invalid_numbers_remain_format_errors(value):
+    with pytest.raises(pf.PlanFormatError):
+        pf.normalize_day({"workout_type": "easy", "segments": [{"kind": "run", "distance_km": value}]})
 
 
 def test_resolve_average_pace_is_time_over_distance_and_consistent():

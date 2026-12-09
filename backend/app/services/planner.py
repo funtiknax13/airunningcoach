@@ -2,8 +2,8 @@
 
 Строит план в том же формате отрезков, что и ИИ (см. plan_format): структура и
 имена зон, числа считает код по зонам пользователя. Служит и полноценным
-генератором, и «конвертом» ограничений: те же лимиты (объём недели, длинная,
-число дней) проверяют и план, который вернул ИИ (enforce_envelope).
+генератором и источником рекомендаций по объёму, длинной и частоте для ИИ.
+Утилита enforce_envelope не вызывается при генерации и сохранении ИИ-планов.
 
 ВАЖНО: пороги и коэффициенты ниже — ориентиры для проектирования (консервативные
 по духу «не быстрее ~10% в неделю, каждая 4-я неделя легче»), а не выверенная
@@ -463,7 +463,7 @@ def generate_plan(req: PlanRequest) -> tuple[list[dict], dict]:
 # ── ограничения («конверт») и проверка чужих планов ────────────────────────
 
 def compute_constraints(req: PlanRequest) -> dict:
-    """Лимиты, в которые обязан укладываться любой план (и ИИ, и алгоритм)."""
+    """Advisory training recommendations; valid AI plans are not clipped to them."""
     beginner = is_beginner_mode(req)
     n = req.training_days or (4 if req.level != "beginner" else 3)
     if beginner:
@@ -475,6 +475,7 @@ def compute_constraints(req: PlanRequest) -> dict:
                       "cap_km": round(cap, 3), "long_cap_km": round(long_cap_km(req, w), 1),
                       "deload": (w + 1) % 4 == 0})
     return {
+        "policy": "advisory",
         "beginner": beginner, "baseline_km": round(baseline_km(req), 1),
         "training_days": n, "long_run_day": req.long_run_day if req.long_run_day is not None else 6,
         "quality_allowed": req.zones.pace_confidence != "none" and not beginner,
@@ -494,6 +495,8 @@ def training_days_limits(training_days: int | None) -> Optional[tuple[int, int]]
     """(мин, макс) тренировочных дней в неделю. «5+» в интерфейсе хранится как 5 → 5-6."""
     if not training_days:
         return None
+    if training_days == 7:
+        return (7, 7)
     return (5, 6) if training_days >= 5 else (training_days, training_days)
 
 

@@ -133,6 +133,19 @@ def test_calendar_week_locks_actual_runs_and_counts_them(user, db):
     (lambda p: p["workouts"][0]["segments"][0].update(distance_km=50), "потолка"),
     (lambda p: p["requirements"].update(long_run_date="2026-11-08"), "Длинная"),
     (lambda p: p["workouts"][0].update(workout_type="rest", segments=[]), "тренировочных"),
+])
+def test_training_deviations_stage_with_advisory_warnings(user, db, change, fragment):
+    tools = ready_tools(user, db)
+    payload = candidate()
+    change(payload)
+    result = tools.execute("preview_calendar_change", json.dumps(payload))
+    assert result["status"] == "ready", result
+    assert fragment in " ".join(result["warnings"])
+    assert tools.draft["warnings"] == result["warnings"]
+    assert db.query(Workout).count() == 0
+
+
+@pytest.mark.parametrize("change,fragment", [
     (lambda p: p["workouts"].append(p["workouts"][0]), "повторов"),
     (lambda p: p["workouts"][0].update(date="2026-11-03"), "заблокированных"),
 ])
@@ -150,7 +163,9 @@ def test_invalid_calendars_never_stage_or_write(user, db, change, fragment):
 def test_rejected_revision_discards_previously_staged_candidate(user, db):
     tools = ready_tools(user, db)
     assert tools.execute("preview_calendar_change", json.dumps(candidate()))["status"] == "ready"
-    assert tools.execute("preview_calendar_change", json.dumps(candidate(50)))["status"] == "conflict"
+    invalid = candidate()
+    invalid["workouts"].append(invalid["workouts"][0])
+    assert tools.execute("preview_calendar_change", json.dumps(invalid))["status"] == "error"
     assert tools.draft is None
 
 
@@ -169,8 +184,8 @@ def test_requires_reads_and_scopes_activity_ownership(user, db):
     assert tools.execute("get_calendar", '{"week_start":"2026-11-03"}')["status"] == "error"
 
 
-def test_adjacent_week_boundary_is_validated(user, db):
-    # Next week Monday long immediately after Sunday long is prohibited.
+def test_adjacent_week_boundary_returns_nonblocking_warning(user, db):
+    # Next week Monday long immediately after Sunday long is advisory.
     next_week = MONDAY + timedelta(days=7)
     db.add(Workout(user_id=user.id, planned_date=datetime(2026, 11, 8), day_of_week=6,
         workout_type="long", description="Long", distance_km=8.5))
@@ -183,8 +198,8 @@ def test_adjacent_week_boundary_is_validated(user, db):
          "segments": [{"kind": "run", "distance_km": 5}] if i in (0, 2, 4, 6) else []}
         for i in range(7)]}
     result = tools.execute("preview_calendar_change", json.dumps(p))
-    assert result["status"] == "conflict"
-    assert "границе" in str(result)
+    assert result["status"] == "ready"
+    assert "границе" in " ".join(result["warnings"])
 
 
 def test_http_tool_loop_propose_refine_confirm_without_double_plan_charge(client, user, db, monkeypatch):
@@ -214,6 +229,75 @@ def test_http_tool_loop_propose_refine_confirm_without_double_plan_charge(client
     assert rows[2].workout_type == "long" and rows[2].distance_km == 8.5
     assert client.post("/api/chat/plans/confirm", headers=headers(user), json={"message_id": second["id"]}).status_code == 404
     assert db.query(Activity).filter(Activity.distance_km == 5.4).count() == 1
+
+
+@pytest.mark.parametrize("beginner", [False, True])
+def test_training_warnings_reach_agent_and_do_not_block_confirmation(client, user, db, monkeypatch, beginner):
+    db.query(Activity).filter(Activity.user_id == user.id).delete()
+    user.fitness_level = "beginner" if beginner else "intermediate"
+    user.weekly_km = 0 if beginner else 25
+    db.commit()
+    start = MONDAY + timedelta(days=7)
+    kinds = ["tempo", "long", "interval", "long", "tempo", "interval", "easy"]
+    payload = {"week_start": str(start), "requirements": {"training_days": 7}, "workouts": [
+        {"date": str(start + timedelta(days=i)), "workout_type": kind,
+         "segments": [{"kind": "run", "zone": "tempo" if kind in ("tempo", "interval") else "easy",
+                       "distance_km": 75 if i == 0 else 10}]}
+        for i, kind in enumerate(kinds)]}
+    seen = script(monkeypatch,
+        model_response(("get_training_summary", {}), ("get_calendar", {"week_start": str(start)})),
+        model_response(("preview_calendar_change", payload)),
+        model_response(text="Согласовали исключение."))
+    response = client.post("/api/chat/message", headers=headers(user), json={"message": "Согласуй исключение"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    draft = body["plan_draft"]
+    assert draft and draft["warnings"]
+    warnings = " ".join(draft["warnings"])
+    for fragment in ("потол", "подряд", "интенсивных", "больше одной длинной"):
+        assert fragment in warnings.lower()
+    if beginner:
+        assert "начинающего" in warnings
+    tool_result = next(json.loads(m["content"]) for m in seen[-1]
+                       if m["role"] == "tool" and '"warnings"' in m["content"])
+    assert tool_result["status"] == "ready"
+    assert tool_result["warnings"] == draft["warnings"]
+    confirmation = client.post("/api/chat/plans/confirm", headers=headers(user), json={"message_id": body["id"]})
+    assert confirmation.status_code == 200, confirmation.text
+    saved = db.query(Workout).order_by(Workout.planned_date).all()
+    assert len(saved) == 7
+    assert [w.workout_type for w in saved] == kinds
+    assert [w.distance_km for w in saved] == [75] + [10] * 6
+
+
+def test_time_only_sessions_with_unknown_pace_are_advisory(user, db):
+    db.query(Activity).filter(Activity.user_id == user.id).delete()
+    user.easy_pace_min_km = None
+    db.commit()
+    tools = ready_tools(user, db)
+    payload = candidate()
+    payload["workouts"][0]["segments"] = [{"kind": "run", "duration_min": 30}]
+    result = tools.execute("preview_calendar_change", json.dumps(payload))
+    assert result["status"] == "ready", result
+    assert any("дистанции" in w for w in result["warnings"])
+    assert tools.draft["workouts"][2]["duration_min"] == 30
+    agent.confirm(tools.draft, user, db)
+    db.flush()
+    assert db.query(Workout).filter(Workout.duration_min == 30).one().distance_km is None
+
+
+def test_agent_can_discard_staged_plan_after_reviewing_warnings(client, user, db, monkeypatch):
+    script(monkeypatch,
+        model_response(("get_training_summary", {}), ("get_calendar", {"week_start": str(MONDAY)})),
+        model_response(("preview_calendar_change", candidate(50))),
+        model_response(("discard_calendar_change", {})),
+        model_response(text="Предлагаю обсудить более спокойный вариант."))
+    response = client.post("/api/chat/message", headers=headers(user), json={"message": "Оцени вариант"})
+    body = response.json()
+    assert body["plan_draft"] is None
+    assert body["content"] == "Предлагаю обсудить более спокойный вариант."
+    assert db.query(Workout).count() == 0
+    assert db.query(ApiUsage).filter(ApiUsage.action == "plan").count() == 0
 
 
 @pytest.mark.parametrize("mutation", ["calendar", "profile", "activity", "feedback", "tomorrow"])
@@ -249,14 +333,16 @@ def test_plan_quota_failure_replaces_premature_model_promise(client, user, db, m
 
 
 def test_tool_failure_can_be_corrected_within_one_turn(client, user, db, monkeypatch):
+    invalid = candidate()
+    invalid["workouts"].append(invalid["workouts"][0])
     seen = script(monkeypatch,
         model_response(("get_training_summary", {}), ("get_calendar", {"week_start": str(MONDAY)})),
-        model_response(("preview_calendar_change", candidate(4))),
+        model_response(("preview_calendar_change", invalid)),
         model_response(("preview_calendar_change", candidate())),
         model_response(text="Исправил короткие занятия, предложение готово."))
     response = client.post("/api/chat/message", headers=headers(user), json={"message": "Минимум 5 км"})
     assert response.json()["plan_draft"] is not None
-    assert any('"status": "conflict"' in m.get("content", "") for m in seen[2])
+    assert any('"status": "error"' in m.get("content", "") for m in seen[2])
     assert db.query(ApiUsage).filter(ApiUsage.action == "plan").count() == 1
 
 
@@ -289,9 +375,9 @@ def test_refinement_retains_omitted_agreed_requirements(client, user, db, monkey
     payload.pop("requirements")
     turn_script(monkeypatch, payload)
     second = client.post("/api/chat/message", headers=headers(user), json={"message": "Пересмотри вариант"}).json()
-    assert second["plan_draft"] is None
-    assert "меньше согласованных 5" in second["content"]
-    assert db.get(ChatMessage, first["id"]).context_type == "plan_proposal"
+    assert second["plan_draft"]["requirements"]["min_session_km"] == 5
+    assert "меньше согласованных 5" in " ".join(second["plan_draft"]["warnings"])
+    assert db.get(ChatMessage, first["id"]).context_type == "plan_proposal_superseded"
     assert db.query(ApiUsage).filter(ApiUsage.action == "plan").count() == 1
 
 

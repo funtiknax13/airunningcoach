@@ -84,7 +84,8 @@ def test_happy_path_source_ai_and_numbers_from_zones():
     assert len(chat.calls) == 1
     assert chat.calls[0]["response_format"] == {"type": "json_object"}
     prompt = chat.calls[0]["messages"][1]["content"]
-    assert "ровно 4 тренировочных дней" in prompt and "воскресенье" in prompt
+    assert "4 тренировочных дней" in prompt and "воскресенье" in prompt
+    assert "рекомендац" in prompt.lower()
     assert "НЕ пиши" in prompt and "CTX" in prompt
 
 
@@ -135,16 +136,14 @@ def test_no_ai_configured_uses_rules():
     assert gen(req_for(), FakeChat(good_week()), ai_enabled=False).reason == "no_ai"
 
 
-def test_beginner_is_algorithmic_by_design_without_calling_ai():
+def test_beginner_can_negotiate_ai_plan():
     chat = FakeChat(good_week())
     r = req_for(level="beginner", weekly_km_profile=0.0, zones=build_zones(make_user(), [], NOW))
     out = gen(r, chat)
-    assert out.source == "algo" and out.reason == "beginner" and not chat.calls
+    assert out.source == "ai" and chat.calls
 
 
-def test_ai_plan_days_clamped_but_volume_trusted():
-    # Число дней — контракт, код его поправит; объём недели — больше не клипаем
-    # постфактум (превью в чате должно совпадать с тем, что реально сохранится).
+def test_ai_plan_frequency_and_volume_are_not_clipped():
     overloaded = [day("easy", run_seg(15)), day("easy", run_seg(15)), day("easy", run_seg(15)),
                   day("easy", run_seg(15)), day("easy", run_seg(15)), day("long", run_seg(30, "long")),
                   day("easy", run_seg(15))]
@@ -152,15 +151,15 @@ def test_ai_plan_days_clamped_but_volume_trusted():
     out = gen(r, FakeChat(overloaded))
     assert out.source == "ai"
     active = [w for w in out.workouts if w["workout_type"] != "rest"]
-    assert len(active) == 4                              # 7 дней -> ровно 4
+    assert len(active) == 7
     total = sum(w["distance_km"] for w in active)
-    assert total == pytest.approx(75.0)                  # не урезан до недельной цели
+    assert total == pytest.approx(120.0)
 
 
 def test_zones_unknown_prompt_asks_ai_to_skip_quality():
     r = req_for(zones=build_zones(make_user(), [], NOW))
     prompt = ai.build_prompt(r, "CTX", "", 0, 7, [])
-    assert "пока НЕ ставь" in prompt
+    assert "Рекомендуется пока избегать" in prompt
 
 
 def test_quality_in_ai_output_is_trusted_not_stripped():

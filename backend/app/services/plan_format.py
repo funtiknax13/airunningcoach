@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+from math import isfinite
 from typing import Any, Optional
 
 from app.services.zones import ZONE_KEYS, Zones
@@ -39,7 +40,7 @@ class PlanFormatError(ValueError):
 
 # ── нормализация ────────────────────────────────────────────────────────────
 
-def _num(raw: dict, key: str, lo: float, hi: float) -> Optional[float]:
+def _num(raw: dict, key: str, *, allow_zero: bool = False) -> Optional[float]:
     v = raw.get(key)
     if v is None:
         return None
@@ -47,14 +48,16 @@ def _num(raw: dict, key: str, lo: float, hi: float) -> Optional[float]:
         v = float(v)
     except (TypeError, ValueError):
         raise PlanFormatError(f"{key}: не число")
-    if not (lo <= v <= hi):
-        raise PlanFormatError(f"{key}={v} вне диапазона {lo}..{hi}")
+    if not isfinite(v) or v < 0 or (v == 0 and not allow_zero):
+        raise PlanFormatError(f"{key}: нужно конечное {'неотрицательное' if allow_zero else 'положительное'} число")
     return v
 
 
-def _int(raw: dict, key: str, lo: int, hi: int) -> Optional[int]:
-    v = _num(raw, key, lo, hi)
-    return None if v is None else int(round(v))
+def _int(raw: dict, key: str) -> Optional[int]:
+    v = _num(raw, key)
+    if v is not None and not v.is_integer():
+        raise PlanFormatError(f"{key}: нужно целое число")
+    return None if v is None else int(v)
 
 
 def _zone(raw: dict, default: str) -> str:
@@ -75,8 +78,8 @@ def normalize_segment(raw: Any, workout_type: str) -> dict:
     if kind in ("run", "warmup", "cooldown", "steady"):
         zone_default = {"warmup": "easy", "cooldown": "easy", "steady": "tempo",
                         "run": default_zone}[kind]
-        dist = _num(raw, "distance_km", 0.2, 60)
-        dur = _num(raw, "duration_min", 1, 300)
+        dist = _num(raw, "distance_km")
+        dur = _num(raw, "duration_min")
         if dist is None and dur is None:
             raise PlanFormatError(f"{kind}: нужна distance_km или duration_min")
         seg = {"kind": kind, "zone": _zone(raw, zone_default)}
@@ -87,9 +90,9 @@ def normalize_segment(raw: Any, workout_type: str) -> dict:
         return seg
 
     if kind == "intervals":
-        reps = _int(raw, "reps", 1, 30)
-        dist_m = _num(raw, "distance_m", 100, 5000)
-        dur_s = _num(raw, "duration_s", 10, 1800)
+        reps = _int(raw, "reps")
+        dist_m = _num(raw, "distance_m")
+        dur_s = _num(raw, "duration_s")
         if reps is None or (dist_m is None and dur_s is None):
             raise PlanFormatError("intervals: нужны reps и distance_m или duration_s")
         seg: dict = {"kind": "intervals", "zone": _zone(raw, "interval"), "reps": reps}
@@ -99,8 +102,8 @@ def normalize_segment(raw: Any, workout_type: str) -> dict:
             seg["duration_s"] = int(round(dur_s))
         rec = raw.get("recovery")
         if isinstance(rec, dict):
-            r_dist = _num(rec, "distance_m", 0, 3000)
-            r_dur = _num(rec, "duration_s", 0, 1800)
+            r_dist = _num(rec, "distance_m", allow_zero=True)
+            r_dur = _num(rec, "duration_s", allow_zero=True)
             r: dict = {"zone": _zone(rec, "recovery")}
             if r_dist:
                 r["distance_m"] = int(round(r_dist))
@@ -111,15 +114,15 @@ def normalize_segment(raw: Any, workout_type: str) -> dict:
         return seg
 
     if kind == "run_walk":
-        reps = _int(raw, "reps", 1, 30)
-        run_s = _num(raw, "run_s", 10, 3600)
-        walk_s = _num(raw, "walk_s", 0, 1800)
+        reps = _int(raw, "reps")
+        run_s = _num(raw, "run_s")
+        walk_s = _num(raw, "walk_s", allow_zero=True)
         if reps is None or run_s is None or walk_s is None:
             raise PlanFormatError("run_walk: нужны reps, run_s, walk_s")
         return {"kind": "run_walk", "zone": _zone(raw, "easy"), "reps": reps,
                 "run_s": int(round(run_s)), "walk_s": int(round(walk_s))}
 
-    dur = _num(raw, "duration_min", 1, 180)          # walk
+    dur = _num(raw, "duration_min")          # walk
     if dur is None:
         raise PlanFormatError("walk: нужна duration_min")
     return {"kind": "walk", "duration_min": round(dur, 1)}
