@@ -15,6 +15,7 @@ from app.core.config import settings
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models import User, Payment
+from app.analytics.payments import observe
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/payments", tags=["payments"])
@@ -108,6 +109,7 @@ async def create_payment(
         },
     }, idempotency_key)
 
+    observe(db_payment, payment)
     db_payment.yookassa_id = payment.id
     db.commit()
 
@@ -189,7 +191,9 @@ async def payment_webhook(request: Request, db: Session = Depends(get_db)):
         )
         db.add(db_payment)
 
+    observe(db_payment, yk_payment)
     if db_payment.status == "succeeded":
+        db.commit()
         return {"status": "already_processed"}
 
     # Обновляем статус платежа
@@ -242,6 +246,7 @@ async def verify_payment(
         logger.warning("YooKassa verify error: %s", e)
         return {"status": db_payment.status}
 
+    observe(db_payment, yk_payment)
     if yk_status == "succeeded" and db_payment.status != "succeeded":
         db_payment.status = "succeeded"
         db_payment.paid_at = datetime.now(timezone.utc)

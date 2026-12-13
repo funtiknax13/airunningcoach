@@ -8,6 +8,10 @@ from app.database import Base
 class User(Base):
     __tablename__ = "users"
 
+    @property
+    def google_linked(self):
+        return bool(self.google_id)
+
     id = Column(Integer, primary_key=True, index=True)
     email = Column(String(255), unique=True, index=True, nullable=False)
     password_hash = Column(String(255), nullable=False)
@@ -51,6 +55,9 @@ class User(Base):
     utm_source   = Column(String(100), nullable=True)
     utm_medium   = Column(String(100), nullable=True)
     utm_campaign = Column(String(100), nullable=True)
+    utm_content = Column(String(100), nullable=True)
+    attribution_status = Column(String(30), nullable=True)
+    analytics_excluded = Column(Boolean, nullable=False, default=False, server_default='false')
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 
@@ -173,6 +180,11 @@ class Payment(Base):
     status        = Column(String(20), default="pending") # pending | succeeded | canceled
     created_at    = Column(DateTime(timezone=True), server_default=func.now())
     paid_at       = Column(DateTime(timezone=True), nullable=True)
+    verified_amount_kopecks = Column(Integer, nullable=True)
+    verified_currency = Column(String(3), nullable=True)
+    provider_test = Column(Boolean, nullable=True)
+    verification_category = Column(String(40), nullable=True)
+    amount_origin = Column(String(30), nullable=True)
 
     user = relationship("User")
 
@@ -374,3 +386,49 @@ class PlanPreference(Base):
     updated_at      = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     user = relationship("User")
+
+
+class AnalyticsEvent(Base):
+    __tablename__ = "analytics_events"
+    id = Column(Integer, primary_key=True)
+    event_id = Column(String(36), nullable=False, unique=True)
+    business_key = Column(String(100), nullable=False, unique=True)
+    event_name = Column(String(40), nullable=False, index=True)
+    schema_version = Column(Integer, nullable=False, default=1)
+    occurred_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    session_key = Column(String(64), nullable=True, index=True)
+    actor = Column(String(10), nullable=False, default="user")
+    attributes = Column(JSON, nullable=False, default=dict)
+
+
+class AnalyticsCollection(Base):
+    __tablename__ = "analytics_collection"
+    event_name = Column(String(40), primary_key=True)
+    reliable_from = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class AnalyticsSession(Base):
+    __tablename__ = "analytics_sessions"
+    session_key = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    attributes = Column(JSON, nullable=False, default=dict)
+
+
+class AnalyticsOAuthContext(Base):
+    __tablename__ = "analytics_oauth_contexts"
+    state_hash = Column(String(64), primary_key=True)
+    browser_hash = Column(String(64), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    consumed_at = Column(DateTime(timezone=True), nullable=True)
+    attributes = Column(JSON, nullable=False, default=dict)
+
+
+class AnalyticsLoss(Base):
+    __tablename__ = "analytics_losses"
+    key = Column(String(80), primary_key=True)
+    event_name = Column(String(40), nullable=False)
+    day = Column(String(10), nullable=False)
+    count = Column(Integer, nullable=False, default=0)

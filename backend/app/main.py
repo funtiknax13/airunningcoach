@@ -14,8 +14,11 @@ logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s %(message)s")
 for _ai_logger in ("app.services.ai_agent", "app.services.coach_agent"):
     logging.getLogger(_ai_logger).setLevel(logging.INFO)
 
-from app.routers import auth, activities, goals, training, chat, ai_insights, payments, support, admin_support, admin_analytics, tools, push, achievements
+from app.routers import analytics, auth, activities, goals, training, chat, ai_insights, payments, support, admin_support, admin_analytics, tools, push, achievements
 from app.core.config import settings
+from app.analytics.events import install as install_analytics
+from app.routers import analytics_export
+install_analytics()
 from app.services.trial_emails import start_scheduler, stop_scheduler
 
 # Схема БД теперь полностью под alembic (entrypoint.sh запускает `alembic upgrade
@@ -68,6 +71,8 @@ from app.admin import create_admin
 create_admin(app)
 
 # API роутеры — все под /api чтобы не конфликтовать с SPA-маршрутами
+app.include_router(analytics.router, prefix="/api")
+app.include_router(analytics_export.router, prefix="/api")
 app.include_router(auth.router,        prefix="/api")
 app.include_router(activities.router,  prefix="/api")
 app.include_router(goals.router,       prefix="/api")
@@ -102,6 +107,14 @@ API_PREFIXES = (
 )
 
 if FRONTEND_DIR.exists():
+    @app.get('/analytics-p0.js')
+    def analytics_script():
+        return FileResponse(FRONTEND_DIR / 'analytics-p0.js', media_type='application/javascript',
+                            headers={'Cache-Control': 'no-cache'})
+
+    if (FRONTEND_DIR / 'tools').exists():
+        app.mount('/tools', StaticFiles(directory=str(FRONTEND_DIR / 'tools'), html=True), name='public-tools')
+
     css_dir = FRONTEND_DIR / "css"
     js_dir  = FRONTEND_DIR / "js"
     if css_dir.exists():

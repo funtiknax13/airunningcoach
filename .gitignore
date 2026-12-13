@@ -8,6 +8,8 @@ frontend-v2/dist/
 frontend-v2-dist/
 frontend-v2/public/map-assets/
 *.pyc
+private_exports/
+**/private_exports/
 .DS_Store
 
 frontend-v2/.env

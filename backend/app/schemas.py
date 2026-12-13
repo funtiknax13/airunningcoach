@@ -1,5 +1,5 @@
 # app/schemas.py
-from pydantic import BaseModel, EmailStr, Field, model_validator
+from pydantic import BaseModel, EmailStr, Field, model_validator, field_validator
 from datetime import datetime
 from typing import Optional, List, Any, Literal
 
@@ -16,9 +16,18 @@ class UserCreate(BaseModel):
     lang: Optional[str] = "ru"  # язык интерфейса: "ru" | "en"
     timezone: Optional[str] = None  # IANA-имя из браузера, напр. Asia/Yekaterinburg
     altcha: Optional[str] = None  # решение ALTCHA-капчи (base64)
-    utm_source: Optional[str] = Field(None, max_length=100)
-    utm_medium: Optional[str] = Field(None, max_length=100)
-    utm_campaign: Optional[str] = Field(None, max_length=100)
+    utm_source: Optional[str] = None
+    utm_medium: Optional[str] = None
+    utm_campaign: Optional[str] = None
+    utm_content: Optional[str] = None
+    attribution_status: Optional[str] = None
+    analytics_session: Optional[str] = None
+
+    @field_validator('utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'attribution_status', 'analytics_session', mode='before')
+    @classmethod
+    def safe_analytics(cls, value):
+        import re
+        return value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,99}', value) else None
 
     @model_validator(mode="after")
     def passwords_match(self) -> "UserCreate":
@@ -51,6 +60,7 @@ class UserResponse(BaseModel):
     height: Optional[float]
     gender: Optional[str]
     is_verified: bool
+    google_linked: bool = False
     is_admin: bool
     is_premium: bool
     premium_until: Optional[datetime]

@@ -1,5 +1,25 @@
 # Карта проекта AIRunningCoach
 
+Аналитика P0: `backend/app/analytics/` — журнал, согласованный snapshot, расчёты,
+ZIP и CLI; `routers/analytics.py` — ограниченный публичный сбор,
+`routers/analytics_export.py` — admin-only выгрузка/исключения. Миграция 0021.
+Общий сбор UTM static/Vue — `frontend-v2/public/analytics-p0.js`, native —
+`mobile/lib/state/native_attribution.dart`. Эксплуатация: `docs/analytics/README.md`.
+
+Мобильный клиент 2026-12-09: `mobile/lib/main.dart` включает нативную Flutter-оболочку
+по PWA, а не старт только с инструментов. Шесть вкладок повторяют AppLayout.vue:
+Главная / Тренировки / План / Цели / Достижения / AI Тренер. Новые экраны —
+`mobile/lib/screens/pwa/`, общий API/state — `api/api_client.dart`, `state/coach_store.dart`.
+Профиль, подписка, поддержка и инструменты доступны из верхнего меню, админки нет.
+Авторизация использует тот же backend и ALTCHA, JWT — flutter_secure_storage;
+фоновые AI-разборы читает polling, подтверждение draft не вызывает генерацию.
+Нативный Google Sign-In → `google_identity.dart` → `/auth/google/mobile`;
+привязка из профиля → `/auth/google/mobile/link`. Сервер проверяет ID-токен
+через `services/google_mobile_auth.py`; настройка OAuth — `mobile/GOOGLE_SIGN_IN.md`.
+Ресурсы PWA синхронизирует `mobile/scripts/sync_pwa_assets.mjs`, дизайн — native widgets.
+API_BASE_URL задаётся dart-define, по умолчанию production HTTPS. Подробности запуска,
+проверок и пока не перенесённых возможностей — `mobile/README.md`.
+
 Подробности активности: `activity_details.py` содержит общий owner-scoped reader
 для `coach_agent.get_activity_details` и авторазбора. Секции overview/splits/laps/
 analysis/track/notes читаются страницами (offset/limit); JSON pointer analysis_path
@@ -64,7 +84,8 @@ Leaflet/CARTO. Общая реализация — `frontend-v2/src/maps/core.ts
 flowchart LR
     Web[Vue SPA + статические HTML-страницы] --> Proxy[Nginx / Vite proxy]
     Proxy --> API[FastAPI: /api]
-    Mobile[Flutter: публичные инструменты] --> Tools[FastAPI: /api/tools]
+    Mobile[Flutter: PWA-подобный нативный клиент] --> API
+    Mobile --> Tools[FastAPI: /api/tools]
     Tools --> Parsers[GPX/FIT + анализ]
     Tools --> ORS[OpenRouteService]
     API --> Services[Прикладные сервисы]
@@ -96,7 +117,7 @@ flowchart LR
 | `frontend-v2/src/api/{client,index,types}.ts` | HTTP-транспорт, методы доменов, TypeScript-контракты |
 | `frontend-v2/public/` | Самостоятельные HTML: landing, blog, tools, en, privacy, terms; также SW и статические ресурсы |
 | `frontend-v2-dist/` | Результат сборки, редактировать исходники в `frontend-v2/` |
-| `mobile/lib/main.dart` | Текущая точка входа Flutter: `ToolsHomeScreen` |
+| `mobile/lib/main.dart` | Flutter: восстановление сессии → онбординг / `PwaShell` с шестью вкладками; инструменты доступны отдельно |
 | `route-generator/`, `gpx-analyzer/` | Отдельные HTML-прототипы; рабочие веб-инструменты находятся также в `frontend-v2/public/tools/` |
 | `design-source/` | Исходные графические материалы (сейчас лист бейджей) |
 | `nginx/`, `docker-compose*.yml`, `.github/workflows/deploy.yml` | Проксирование, локальный запуск, сборка и деплой |
@@ -110,7 +131,7 @@ flowchart LR
 
 | Функция | Vue: страницы / компоненты / store | Backend |
 | --- | --- | --- |
-| Вход и профиль | `LandingPage`, `auth/AuthPage`, `auth/AuthCard`, `AuthCallbackPage`, `OnboardingPage`, `ProfileModal` → `auth` → `authApi` | `/auth` → `routers/auth.py`, `auth.py`, `dependencies.py`; email, ALTCHA, Google OAuth |
+| Вход и профиль | `LandingPage`, `auth/AuthPage`, `auth/AuthCard`, `AuthCallbackPage`, `OnboardingPage`, `ProfileModal` → `auth` → `authApi` | `/auth` → `routers/auth.py`, `auth.py`, `dependencies.py`; email, ALTCHA, Google OAuth; native ID-token login/link → `services/google_mobile_auth.py` |
 | Дашборд | `DashboardPage`, `WeeklyVolumeChart`, `WorkoutMeta` → activities/goals/training/insights | `/activities/stats`, `/training/workouts`, `/goals`, `/ai-insights/dashboard` |
 | Пробежки | `ActivitiesPage` → `ActivityList` → `ActivityCard` / `ActivityModal` / `ActivityDetail` → `activities` | `/activities` → парсеры GPX/FIT, safe_fetch, workout_verification, achievements, plan_service, ai_agent |
 | Детальный разбор | `ActivityAnalysisPage` → `TrackChart`, MapLibre (`maps/core.ts`), `utils/activityNarrative.ts`; прямой `activitiesApi.detail` | `/activities/{id}/detail` → сохранённые track_points, splits, laps, analysis |
@@ -199,7 +220,7 @@ flowchart TD
 
 ## Flutter и прототипы
 
-- Текущий запуск: `mobile/lib/main.dart` → `ToolsHomeScreen` → экраны калькулятора темпа, зон пульса, прогноза, нормативов, анализа файла и генератора маршрута.
+- Текущий запуск: `mobile/lib/main.dart` → авторизация/онбординг → `screens/pwa/pwa_shell.dart`; шесть вкладок и дополнительные пользовательские экраны используют общий backend. `ToolsHomeScreen` открывается без регистрации или из верхнего меню.
 - Анализатор и генератор Flutter обращаются напрямую к `https://airunningcoach.pro/api/tools/...`; изменение общего `ApiClient` не переключит эти адреса.
 - `AuthState`, `api/auth_api.dart`, `activities_api.dart`, `chat_api.dart`, `HomeShell`, экраны входа/регистрации/активностей/чата сохранены, но не подключены к текущему запуску. В этом контуре используются Provider/ChangeNotifier, shared_preferences для JWT и `ApiClient` с адресом по умолчанию `http://10.0.2.2/api`.
 - `route-generator/index.html` — standalone с прямым обращением к ORS; веб-версия в `public/tools/generator-marshrutov/` уже использует backend-прокси `/api/tools/route`. README прототипа не описывает интегрированную версию.

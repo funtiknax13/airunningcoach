@@ -20,6 +20,7 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { registered } from '@/utils/utm'
 import { setToken } from '@/api/client'
 import { useActivitiesStore } from '@/stores/activities'
 import { useGoalsStore } from '@/stores/goals'
@@ -51,6 +52,7 @@ onMounted(async () => {
   setToken(token)
   try {
     await auth.loadMe()
+    if (params.get('registered') === '1') registered()
     await Promise.all([activities.load(), goals.load(), training.load(), chat.load()])
     router.push('/dashboard')
     // Инсайты (LLM) — в фоне, не блокируем редирект

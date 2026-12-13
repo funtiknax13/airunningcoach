@@ -1,0 +1,44 @@
+name: Analytics P0 checks
+on:
+  pull_request:
+    paths: ['backend/**', 'frontend-v2/**', 'docs/analytics/**', '.github/workflows/analytics.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  p0:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: qa
+          POSTGRES_PASSWORD: qa_local_only
+          POSTGRES_DB: analytics_qa
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U qa -d analytics_qa"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      ANALYTICS_TEST_DATABASE_URL: postgresql://qa:qa_local_only@127.0.0.1:5432/analytics_qa
+      ANALYTICS_BROWSER: '1'
+      SECRET_KEY: ci-analytics-test-only
+      DATABASE_URL: sqlite://
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend-v2/package-lock.json
+      - run: pip install -r backend/requirements.txt pytest playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: npm ci && node --test scripts/test-analytics-p0.mjs && npm run build
+        working-directory: frontend-v2
+      - run: python -m pytest -q --disable-warnings
+        working-directory: backend
+      - run: python -m app.analytics.synthetic --out ../private_exports/synthetic
+        working-directory: backend

@@ -3,10 +3,11 @@ import logging
 from datetime import datetime, timezone, timedelta
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import Request, APIRouter, Depends, HTTPException, status, Query
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 from typing import Optional
 
 from app.database import get_db
@@ -26,6 +27,10 @@ from app.services.rate_limit import get_usage, _is_premium_active
 from app.services import chat_prefs, plan_service
 from app.services import altcha
 from app.core.config import settings
+from app.analytics import events as analytics_events
+from app.analytics import oauth as analytics_oauth
+from sqlalchemy import inspect
+from app.services import google_mobile_auth
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["authentication"])
@@ -67,6 +72,7 @@ async def register(user_data: UserCreate, db: Session = Depends(get_db)):
         onboarding_completed=False,
         utm_source=user_data.utm_source, utm_medium=user_data.utm_medium, utm_campaign=user_data.utm_campaign,
     )
+    analytics_events.attach_registration(db_user, user_data.model_dump(), db)
     db.add(db_user)
     db.commit()
 
@@ -287,29 +293,80 @@ GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo"
 
 
+@router.get("/google/mobile/config")
+def google_mobile_config():
+    # OAuth client IDs are public identifiers. No client secret goes to the app.
+    return {"enabled": bool(settings.GOOGLE_CLIENT_ID), "server_client_id": settings.GOOGLE_CLIENT_ID}
+
+
+@router.post("/google/mobile", response_model=Token)
+def google_mobile_login(payload: google_mobile_auth.MobileGoogleRequest,
+                        db: Session = Depends(get_db)):
+    claims = google_mobile_auth.verify(payload.id_token)
+    user = google_mobile_auth.login_user(claims, db, payload.timezone)
+    if inspect(user).pending:
+        analytics_events.attach_registration(user, payload.model_dump(), db)
+    try:
+        db.commit()
+        db.refresh(user)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Вход выполнен параллельно. Попробуйте ещё раз") from None
+    return Token(access_token=create_access_token({"sub": str(user.id)}), token_type="bearer")
+
+
+@router.post("/google/mobile/link", response_model=UserResponse)
+def google_mobile_link(payload: google_mobile_auth.MobileGoogleRequest,
+                       current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    try:
+        claims = google_mobile_auth.verify(payload.id_token)
+    except HTTPException as exc:
+        # A bad Google proof is not an expired application session. Keep the
+        # caller's valid app JWT rather than making clients log out on this 401.
+        if exc.status_code == 401:
+            raise HTTPException(400, exc.detail) from None
+        raise
+    user = google_mobile_auth.link_user(current_user, claims, db)
+    try:
+        db.commit()
+        db.refresh(user)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Google-аккаунт уже привязан. Обновите профиль") from None
+    return user
+
+
 @router.get("/google")
-def google_login():
+def google_login(request: Request, db: Session = Depends(get_db)):
     """Перенаправляет пользователя на экран согласия Google."""
     if not settings.GOOGLE_CLIENT_ID:
         raise HTTPException(status_code=501, detail="Google OAuth не настроен")
+    state, browser = analytics_oauth.begin(request.query_params, db)
     params = {
+        "state": state,
         "client_id": settings.GOOGLE_CLIENT_ID,
         "redirect_uri": f"{settings.APP_BASE_URL}/auth/google/callback",
         "response_type": "code",
         "scope": "openid email profile",
         "access_type": "online",
     }
-    url = GOOGLE_AUTH_URL + "?" + "&".join(f"{k}={v}" for k, v in params.items())
-    return RedirectResponse(url=url, status_code=302)
+    from urllib.parse import urlencode
+    response = RedirectResponse(url=GOOGLE_AUTH_URL + "?" + urlencode(params), status_code=302)
+    response.set_cookie('oauth_browser', browser, httponly=True, samesite='lax', max_age=600,
+                        secure=settings.APP_BASE_URL.startswith('https://'), path='/')
+    return response
 
 
 @router.get("/google/callback")
-async def google_callback(code: str, db: Session = Depends(get_db)):
+async def google_callback(request: Request, code: str = "", state: str = "", db: Session = Depends(get_db)):
     """Принимает код от Google, находит/создаёт пользователя, возвращает JWT."""
     if not settings.GOOGLE_CLIENT_ID:
         raise HTTPException(status_code=501, detail="Google OAuth не настроен")
 
     # Обмен кода на токен
+    acquisition = analytics_oauth.consume(state, request.cookies.get('oauth_browser', ''), db)
+    if acquisition is None or not code:
+        return RedirectResponse(url="/?google_error=1", status_code=302)
     async with httpx.AsyncClient() as client:
         token_resp = await client.post(GOOGLE_TOKEN_URL, data={
             "code": code,
@@ -319,7 +376,7 @@ async def google_callback(code: str, db: Session = Depends(get_db)):
             "grant_type": "authorization_code",
         })
     if token_resp.status_code != 200:
-        logger.error("Google token exchange failed: %s", token_resp.text)
+        logger.warning("Google token exchange failed")
         return RedirectResponse(url="/?google_error=1", status_code=302)
 
     access_token = token_resp.json().get("access_token")
@@ -342,6 +399,7 @@ async def google_callback(code: str, db: Session = Depends(get_db)):
         return RedirectResponse(url="/?google_error=1", status_code=302)
 
     # Ищем существующего пользователя по google_id или email
+    was_registered = False
     user = db.query(User).filter(User.google_id == google_id).first()
     if not user and email:
         user = db.query(User).filter(User.email == email).first()
@@ -363,12 +421,14 @@ async def google_callback(code: str, db: Session = Depends(get_db)):
             is_premium=True, premium_until=trial_until,
             onboarding_completed=False,
         )
+        was_registered = True
+        analytics_events.attach_registration(user, acquisition, db)
         db.add(user)
         db.commit()
         db.refresh(user)
 
     jwt = create_access_token({"sub": str(user.id)})
     return RedirectResponse(
-        url=f"{settings.APP_BASE_URL}/auth/callback?token={jwt}",
+        url=f"{settings.APP_BASE_URL}/auth/callback?token={jwt}" + ("&registered=1" if was_registered else ""),
         status_code=302,
     )

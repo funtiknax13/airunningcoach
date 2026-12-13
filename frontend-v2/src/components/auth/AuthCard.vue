@@ -126,7 +126,7 @@ import { useGoalsStore } from '@/stores/goals'
 import { useTrainingStore } from '@/stores/training'
 import { useChatStore } from '@/stores/chat'
 import { useInsightsStore } from '@/stores/insights'
-import { getStoredUtm } from '@/utils/utm'
+import { getStoredUtm, registrationStarted, registered } from '@/utils/utm'
 
 const props = defineProps<{ initialScreen?: 'login'|'register'; canClose?: boolean; successMsg?: string }>()
 defineEmits(['close'])
@@ -169,9 +169,10 @@ function payloadFrom(e: Event): string {
 }
 function onLoginAltcha(e: Event) { loginAltcha.value = payloadFrom(e) }
 function onRegAltcha(e: Event)   { regAltcha.value   = payloadFrom(e) }
-watch(screen, () => { loginAltcha.value = ''; regAltcha.value = ''; error.value = '' })
+watch(screen, () => { if (screen.value === 'register') registrationStarted(); loginAltcha.value = ''; regAltcha.value = ''; error.value = '' })
 
 onMounted(() => {
+  if (screen.value === 'register') registrationStarted()
   const params = new URLSearchParams(window.location.search)
   const tok = params.get('reset_token')
   if (tok) { resetToken.value = tok; screen.value = 'reset'; history.replaceState({}, '', '/') }
@@ -220,12 +221,14 @@ async function register() {
   if (!regAltcha.value) { error.value = t('auth.captcha.required'); return }
   loading.value = true; error.value = ''
   try {
+    await registrationStarted()
     await authApi.register({ email: reg.value.email, password: reg.value.password,
       confirm_password: reg.value.confirm, name: reg.value.name,
       age: reg.value.age, weight: reg.value.weight, height: reg.value.height,
       lang: locale.value, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       altcha: regAltcha.value, ...getStoredUtm() })
     verifyText.value = `Письмо отправлено на ${reg.value.email}`
+    registered()
     screen.value = 'verify'
   } catch (e: any) { error.value = e.message }
   finally { loading.value = false }
@@ -257,10 +260,12 @@ async function resend() {
 }
 
 function loginWithGoogle() {
-  window.location.href = '/api/auth/google'
+  const params = new URLSearchParams(getStoredUtm() as Record<string, string>)
+  window.location.href = '/api/auth/google?' + params.toString()
 }
-function registerWithGoogle() {
+async function registerWithGoogle() {
   if (!reg.value.consent) { error.value = t('auth.reg.consentRequired'); return }
+  await registrationStarted()
   loginWithGoogle()
 }
 </script>

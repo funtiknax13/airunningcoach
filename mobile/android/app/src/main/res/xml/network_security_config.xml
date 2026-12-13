@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cleartext (HTTP, not HTTPS) allowed only for the local dev backend, reachable
+     from the Android emulator as 10.0.2.2 (host loopback alias). Production
+     (airunningcoach.pro) is HTTPS and uses the default (cleartext-denied) config. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">10.0.2.2</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

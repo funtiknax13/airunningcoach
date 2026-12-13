@@ -27,7 +27,7 @@ if config.config_file_name is not None:
 # ── Подставляем DATABASE_URL из переменной окружения / settings ──
 from app.core.config import settings
 # Перезаписываем sqlalchemy.url — игнорируем alembic.ini
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace('%', '%%'))
 
 # Метаданные для autogenerate
 target_metadata = Base.metadata

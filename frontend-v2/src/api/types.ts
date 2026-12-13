@@ -35,6 +35,7 @@ export interface UserResponse {
   height: number | null
   gender: string | null
   is_verified: boolean
+  google_linked?: boolean
   is_admin: boolean
   is_premium: boolean
   premium_until: string | null

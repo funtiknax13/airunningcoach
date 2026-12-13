@@ -6,6 +6,9 @@ _DEFAULT_SECRET_KEY = "your-secret-key-change-this-in-production"
 
 
 class Settings(BaseSettings):
+    ANALYTICS_EXPORT_DIR: str = "/var/lib/airunningcoach-analytics"
+    ANALYTICS_EXPORT_RETENTION_DAYS: int = 30
+    ANALYTICS_APP_VERSION: str = "unknown"
     DATABASE_URL: str = "sqlite:///./running_coach.db"
     SECRET_KEY: str = _DEFAULT_SECRET_KEY
     ALGORITHM: str = "HS256"
@@ -59,6 +62,8 @@ class Settings(BaseSettings):
     # Google OAuth
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""
+    # Optional iOS audience for the native client; Android requests the web audience.
+    GOOGLE_IOS_CLIENT_ID: str = ""
 
     # ЮКасса
     YOOKASSA_SHOP_ID: str = ""

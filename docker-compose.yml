@@ -35,6 +35,8 @@ services:
     restart: always
     mem_limit: 768m
     env_file: .env
+    volumes:
+      - analytics_exports:/var/lib/airunningcoach-analytics
     depends_on:
       postgres:
         condition: service_healthy
@@ -59,3 +61,4 @@ services:
 
 volumes:
   postgres_data:
+  analytics_exports:

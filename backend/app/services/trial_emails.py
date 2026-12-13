@@ -286,6 +286,8 @@ async def _run_payment_reconciliation() -> None:
                 logger.warning("Payment reconciliation: verify failed for %s: %s", db_payment.yookassa_id, exc)
                 continue
 
+            from app.analytics.payments import observe
+            observe(db_payment, yk_payment)
             if yk_payment.status == "succeeded":
                 db_payment.status = "succeeded"
                 db_payment.paid_at = datetime.now(timezone.utc)

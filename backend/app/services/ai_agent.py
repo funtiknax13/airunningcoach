@@ -813,17 +813,9 @@ def replace_upcoming_workouts(
             plan_structure=_plan_structure_for_db(w.get("plan_structure")),
             plan_source=w.get("plan_source"),
         ))
-
-
-
-
-
-
-
-
-
-
-
+    from app.analytics.events import record
+    import uuid
+    record(db, 'plan_applied', 'apply:' + str(uuid.uuid4()), user_id)
 
 
 def _plan_start(user: User, include_today: bool = False) -> datetime:

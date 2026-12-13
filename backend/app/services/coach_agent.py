@@ -459,6 +459,9 @@ def confirm(draft: dict, user: User, db: Session):
             db.delete(row)
         db.add(Workout(user_id=user.id, planned_date=planned, day_of_week=planned.weekday(),
                        completion_status="none", **w))
+    from app.analytics.events import record
+    import uuid
+    record(db, 'plan_applied', 'apply:' + str(uuid.uuid4()), user.id)
 
 
 @dataclass

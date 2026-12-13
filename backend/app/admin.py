@@ -61,13 +61,14 @@ class UserAdmin(ModelView, model=User):
     icon = "fa-solid fa-users"
 
     column_list = [User.id, User.name, User.email, User.is_verified, User.is_admin,
-                   User.is_premium, User.premium_until, User.created_at]
+                   User.is_premium, User.premium_until, User.analytics_excluded, User.created_at]
     column_searchable_list = [User.name, User.email]
     column_sortable_list = [User.id, User.name, User.email, User.created_at]
     column_labels = {
         "id": "ID", "name": "Имя", "email": "Email", "age": "Возраст",
         "weight": "Вес (кг)", "height": "Рост (см)", "is_verified": "Подтверждён",
         "is_admin": "Администратор", "is_premium": "Премиум",
+        "analytics_excluded": "Исключить из аналитики (тестовый/собственный)",
         "premium_until": "Премиум до", "created_at": "Дата регистрации",
         "password_hash": "Хэш пароля", "verification_token": "Токен",
         "verification_token_expires": "Токен истекает", "updated_at": "Обновлён",
