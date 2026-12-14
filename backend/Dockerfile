@@ -12,6 +12,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
+ARG ANALYTICS_APP_VERSION=unknown
+RUN printf '%s\n' "$ANALYTICS_APP_VERSION" > /app/BUILD_VERSION
 
 RUN chmod +x /app/entrypoint.sh
 

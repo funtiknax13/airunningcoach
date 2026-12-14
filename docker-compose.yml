@@ -32,6 +32,8 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      args:
+        ANALYTICS_APP_VERSION: ${ANALYTICS_BUILD_VERSION:-unknown}
     restart: always
     mem_limit: 768m
     env_file: .env

@@ -103,7 +103,7 @@ jobs:
           # только как аварийный откат (остановлен). Бинарный "up -d" без списка
           # сервисов поднял бы и его тоже, отобрав порты 80/443 у нативного nginx.
           if [ "${{ steps.changes.outputs.backend }}" = "true" ]; then
-            CMD="cd ${{ secrets.SERVER_PATH }} && git pull && docker compose up -d --build postgres backend"
+            CMD="cd ${{ secrets.SERVER_PATH }} && git pull && ANALYTICS_BUILD_VERSION=\$(git rev-parse HEAD) docker compose up -d --build postgres backend"
           else
             CMD="cd ${{ secrets.SERVER_PATH }} && git pull && docker compose up -d postgres backend"
           fi

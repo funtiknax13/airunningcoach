@@ -9,7 +9,7 @@ from app.models import (User, Payment, Activity, ChatMessage, ApiUsage, Workout,
     AnalyticsEvent, AnalyticsSession, AnalyticsCollection, AnalyticsLoss)
 from app.analytics.events import aware, attribution, UTM
 
-SCHEMA_VERSION = '1.0.0'
+SCHEMA_VERSION = '1.1.0'
 
 
 def rows(db, model, names):
@@ -118,6 +118,8 @@ def totals(f, start, end):
 
 
 def build(f, from_date=None, to_date=None, share=False):
+    if (from_date is None) != (to_date is None):
+        raise ValueError('Provide both range boundaries or neither for all history')
     as_of = f['as_of']
     dated = [aware(u['created_at']) for u in f['users'] if u['created_at']]
     dated += [aware(r['created_at']) for r in f['activities'] if r['created_at']]
@@ -275,7 +277,7 @@ def build(f, from_date=None, to_date=None, share=False):
     issue('anonymous_session_account_unknown', sum(s['user_id'] is None for s in f['sessions']), 'cannot_exclude_unknown_admin_browser', 'authenticated_or_registration_link')
     issue('recorded_telemetry_losses', sum(r['count'] for r in f['losses'] if start_day.isoformat() <= r['day'] < end_day.isoformat()), 'new_events_may_be_incomplete', 'inspect_event_lost_logs_without_personal_data')
     issue('ai_cost_unavailable', None, 'quota_is_not_cost', 'P1_request_ledger_not_implemented_in_P0')
-    issue('historical_plan_applied_unavailable', sum(aware(u['created_at']) < activation_start for u in cohort) if activation_start else len(cohort), 'old_activation_not_zero', 'no_reconstruction_from_planned_date')
+    issue('historical_plan_applied_unavailable', sum(u['created_at'] is None or aware(u['created_at']) < activation_start for u in cohort) if activation_start else len(cohort), 'old_activation_not_zero', 'no_reconstruction_from_planned_date')
     tables = {'daily.csv': daily, 'campaigns.csv': campaigns, 'traffic.csv': traffic,
               'payments.csv': payments, 'quality.csv': quality}
     if share:
@@ -295,9 +297,40 @@ def build(f, from_date=None, to_date=None, share=False):
         if len(cohort) < 5:
             current = {key: None for key in current}
             previous = {key: None for key in previous}
+    from app.analytics.behavior import tables as behavior_tables
+    tables.update(behavior_tables(f, core, start, end, share))
+    def cohort_sum(key):
+        values = [r.get(key) for r in campaigns]
+        return sum(values) if all(v is not None for v in values) else None
+    metric_status = {
+        'first_value_d7': {'cohort_users': len(cohort), 'mature_users': cohort_sum('activation_mature'),
+            'pending_users': cohort_sum('activation_pending'), 'historically_unavailable_users': cohort_sum('activation_unavailable')},
+        'first_paid_d30': {'cohort_users': len(cohort), 'mature_users': cohort_sum('payment_mature'),
+            'pending_users': cohort_sum('payment_pending'), 'unknown_payment_time_users': len({p['user_id'] for p in f['payments']
+                if p['status'] == 'succeeded' and p['provider_test'] is not True and p['paid_at'] is None
+                and p['user_id'] in {u['id'] for u in cohort}})},
+    }
+    tagged = {u['id'] for u in cohort if campaign(u)[0] != 'unknown'}
+    registered_events = [e for e in f['events'] if e['event_name'] == 'registered' and e['user_id'] in {u['id'] for u in cohort}]
+    utm_diagnostics = {'registration_cohort_users': len(cohort), 'tagged_registration_users': len(tagged),
+        'unknown_registration_users': len(cohort) - len(tagged),
+        'content_present_users': sum(campaign(u)[3] != 'unknown' for u in cohort),
+        'known_email_registration_users': len({e['user_id'] for e in registered_events if e['attributes'].get('method') == 'email'}),
+        'known_google_registration_users': len({e['user_id'] for e in registered_events if e['attributes'].get('method') == 'google'}),
+        'tagged_cohort_plan_applied_users': len({uid for uid, at, kind in core if uid in tagged and start <= at < end and kind == 'plan_applied'}),
+        'tagged_cohort_activity_saved_users': len({uid for uid, at, kind in core if uid in tagged and start <= at < end and kind == 'activity_saved'}),
+        'basis': 'registration_cohort_and_actions_in_selected_period; historical_methods_unknown'}
+    if share:
+        for values in metric_status.values():
+            for key in values: values[key] = None
+        for key in utm_diagnostics:
+            if isinstance(utm_diagnostics[key], int): utm_diagnostics[key] = None
     return {'schema_version': SCHEMA_VERSION, 'as_of': as_of.isoformat(), 'timezone': 'UTC',
         'period': {'from': start_day.isoformat(), 'to_exclusive': end_day.isoformat(),
-                   'observed_to': end.isoformat(), 'incomplete': end < requested_end},
+                   'observed_to': end.isoformat(), 'incomplete': end < requested_end,
+                   'mode': 'all_time' if from_date is None else 'range',
+                   'requested_from': from_date, 'requested_to_exclusive': to_date,
+                   'calendar_days': (end_day - start_day).days, 'daily_rows': len(tables['daily.csv'])},
         'previous_period': {'from': previous_start.isoformat(), 'observed_to': previous_end.isoformat()},
         'previous_period_available': previous_available,
         'filters': {'include_excluded': f['include_excluded'], 'excluded_accounts': f['excluded_accounts'],
@@ -307,6 +340,13 @@ def build(f, from_date=None, to_date=None, share=False):
             else 'partial' if start < collection[name] else 'available')
             for name in ('registered', 'email_verified', 'google_verified', 'plan_applied', 'campaign_landing', 'registration_started')},
         'totals': current, 'previous_totals': previous, 'tables': tables,
+        'metric_data_status': metric_status, 'utm_diagnostics': utm_diagnostics,
+        'behavior_definition': {'population': 'eligible_snapshot_accounts; selected_period excludes accounts born after observed_to and unknown birth times',
+            'activity': 'observed activity_saved + real coach_message_sent + P0 plan_applied; UTC distinct days; polling and synthetic prompts excluded',
+            'payer_segments': 'ever succeeded as_of, including unknown payment time, excluding known provider tests; not payer status at event time',
+            'concentration': 'top ceil(10% of observed active accounts), share of observed actions, no identities',
+            'inactivity': 'UTC calendar-day difference from as_of, snapshot scope independent from selected period',
+            'historical_limit': 'observed lower bounds; deleted pre-P0 data and historical plan applications not reconstructable'},
         'limitations': ['Historical confirmations and plan application unavailable before collection start.',
             'Active users are meaningful-action proxies, not visits; no AI costs in P0.',
             'Legacy payments have unknown test/verification status; only provider-confirmed live RUB is confirmed gross.',

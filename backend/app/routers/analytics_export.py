@@ -1,9 +1,9 @@
 from datetime import date
-from typing import Optional
+from typing import Optional, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -23,6 +23,17 @@ class Options(BaseModel):
     to_exclusive: Optional[date] = None
     include_excluded: bool = False
     share: bool = False
+    period_mode: Optional[Literal['range', 'all_time']] = None
+
+    @model_validator(mode='after')
+    def consistent_period(self):
+        if (self.from_date is None) != (self.to_exclusive is None):
+            raise ValueError('Both boundaries required')
+        if self.period_mode == 'range' and self.from_date is None:
+            raise ValueError('Range must include dates')
+        if self.period_mode == 'all_time' and self.from_date is not None:
+            raise ValueError('All time must not contain range dates')
+        return self
 
 
 @router.post('/snapshot')

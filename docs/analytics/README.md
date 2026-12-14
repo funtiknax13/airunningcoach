@@ -1,5 +1,9 @@
 # Аналитика P0: эксплуатация и проверка
 
+Актуальное дополнение: **P0.1**, схема ZIP **1.1.0**, восемь CSV (11 файлов всего).
+Исправление периода, новые агрегаты, версия сборки и ручная проверка production:
+[P0_1.md](P0_1.md). Новых миграций P0.1 нет. Результаты проверок — [STATUS.md](STATUS.md).
+
 Это локальная поставка P0 из `ANALYTICS_PLAN.md`. Production не использовался,
 деплой не выполнялся. Тарифы, квоты, 48-часовой trial, начисление Premium и
 тренировочные решения не менялись. P1/P2 не реализованы.
@@ -161,9 +165,11 @@ docker compose exec -T backend python -m app.analytics.export --weekly
 Путь по умолчанию `/var/lib/airunningcoach-analytics`, отдельный Docker volume
 `analytics_exports`, вне webroot. Настройки: `ANALYTICS_EXPORT_DIR`,
 `ANALYTICS_EXPORT_RETENTION_DAYS=30`, `ANALYTICS_APP_VERSION` (оператор задаёт
-версию/commit; иначе unknown). Не указывайте путь в публичный каталог.
+версию/commit; иначе используется BUILD_VERSION образа или локальный git).
+Для ручной сборки задайте ANALYTICS_BUILD_VERSION, см. P0_1.md.
+Не указывайте путь в публичный каталог.
 
-ZIP содержит `manifest.json`, русскую `summary.md`, пять CSV и `dictionary.md`.
+ZIP содержит `manifest.json`, русскую `summary.md`, восемь CSV и `dictionary.md`.
 UTF-8, ISO-даты, заголовки даже в пустых CSV, экранирование формул таблиц.
 Файлы создаются атомарно под случайным именем, каталог mode 0700, файл 0600
 на POSIX; Windows не даёт эквивалентной гарантии ACL через chmod. Сбой не заменяет
@@ -216,7 +222,7 @@ Edge, при необходимости путь задаётся `ANALYTICS_BRO
 SMTP, AI подменяются, внешние запросы браузера блокируются. В тесте явно
 эмулируются nginx static landing и OAuth rewrite.
 
-Frontend: `node --test scripts/test-analytics-p0.mjs`; Flutter: `flutter analyze`
+Frontend: `node --test scripts/test-analytics-*.mjs`; Flutter: `flutter analyze`
 и `flutter test` из mobile. Полная QA-сборка описана в `.github/workflows/analytics.yml`;
 её публикация/запуск на GitHub в этой сессии не выполнялись.
 

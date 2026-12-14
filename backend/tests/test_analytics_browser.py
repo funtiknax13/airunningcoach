@@ -4,6 +4,7 @@ Run with Playwright available on PYTHONPATH and ANALYTICS_BROWSER=1.
 Uses installed Edge; never a production URL/database.
 """
 import io
+import csv
 import json
 import os
 import re
@@ -13,7 +14,7 @@ import threading
 import time
 import zipfile
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
@@ -22,11 +23,13 @@ import pytest
 pytestmark = pytest.mark.skipif(os.environ.get('ANALYTICS_BROWSER') != '1', reason='Opt-in local browser')
 
 
-def test_local_browser_email_google_tools_archive(db, monkeypatch, tmp_path):
+def test_local_browser_email_google_tools_archive(monkeypatch, tmp_path):
     from playwright.sync_api import sync_playwright
     import uvicorn
     from app.main import app
-    from app.database import get_db
+    from app.database import get_db, Base
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
     from app.auth import create_access_token
     from app.core.config import settings
     from app.models import User, AnalyticsEvent
@@ -57,7 +60,17 @@ def test_local_browser_email_google_tools_archive(db, monkeypatch, tmp_path):
     @asynccontextmanager
     async def no_scheduler(application): yield
     monkeypatch.setattr(app.router, 'lifespan_context', no_scheduler)
-    app.dependency_overrides[get_db] = lambda: db
+    # Real browser pages issue parallel reads. Give every request its own connection
+    # and Session instead of sharing the unit fixture's in-memory StaticPool session.
+    local_engine = create_engine('sqlite:///' + (tmp_path / 'browser-qa.db').as_posix(),
+        connect_args={'check_same_thread': False, 'timeout': 30})
+    Base.metadata.create_all(local_engine)
+    local_sessions = sessionmaker(bind=local_engine)
+    db = local_sessions()
+    def request_db():
+        with local_sessions() as session:
+            yield session
+    app.dependency_overrides[get_db] = request_db
     server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=port, log_level='error', access_log=False))
     thread = threading.Thread(target=server.run, daemon=True); thread.start()
     for _ in range(100):
@@ -129,21 +142,35 @@ def test_local_browser_email_google_tools_archive(db, monkeypatch, tmp_path):
             google_user = db.query(User).filter_by(google_id='browser-google').one()
             assert google_user.utm_content == 'qa_001'
             google_user.analytics_excluded = True; db.commit()
+            google_headers = {'Authorization': 'Bearer ' + create_access_token({'sub': str(google_user.id)})}
+            assert context.request.post(origin + '/api/training/plans/generate', headers=google_headers).status == 200
+            assert context.request.post(origin + '/api/activities', headers=google_headers, data={
+                'date': datetime.now(timezone.utc).isoformat(), 'distance_km': 5, 'duration_min': 30}).status == 200
             assert db.query(AnalyticsEvent).filter_by(event_name='registered').count() == 2
             # Admin page and its downloaded ZIP use the SAME stored snapshot.
             admin = User(email='owner-browser@example.invalid', name='Owner QA', password_hash='x', is_verified=True, onboarding_completed=True, is_admin=True)
             db.add(admin); db.commit()
+            historic = User(email='historic-fixture@example.invalid', name='QA', password_hash='x',
+                created_at=datetime(2026, 6, 12, tzinfo=timezone.utc), is_verified=True)
+            db.add(historic); db.commit()
             token = create_access_token({'sub': str(admin.id)})
             page.evaluate('(token) => localStorage.setItem("access_token", token)', token)
             with page.expect_response(lambda r: r.url.endswith('/api/admin/analytics/p0/snapshot')) as snapshot:
                 page.goto(origin + '/admin/analytics')
             initial = snapshot.value.json()
+            assert initial['report']['period']['mode'] == 'range'
+            assert initial['report']['period']['daily_rows'] == 14
             assert not any(row['utm_content'] == 'qa_001' for row in initial['report']['tables']['campaigns.csv'])
             page.get_by_label('Включить исключённые (QA)').check()
             with page.expect_response(lambda r: r.url.endswith('/api/admin/analytics/p0/snapshot')) as snapshot:
                 page.get_by_role('button', name='Всё доступное время', exact=True).click()
             result = snapshot.value.json()
             assert any(row['utm_content'] == 'qa_001' for row in result['report']['tables']['campaigns.csv'])
+            diagnostics = result['report']['utm_diagnostics']
+            assert diagnostics['known_email_registration_users'] >= 1  # Includes explicit owner/fixture inserts.
+            assert diagnostics['known_google_registration_users'] == 1
+            assert diagnostics['tagged_registration_users'] == 2
+            assert diagnostics['tagged_cohort_plan_applied_users'] == diagnostics['tagged_cohort_activity_saved_users'] == 2
             with page.expect_download() as downloaded:
                 page.get_by_role('button', name='Выгрузить для анализа', exact=True).click()
             data = open(downloaded.value.path(), 'rb').read()
@@ -152,7 +179,66 @@ def test_local_browser_email_google_tools_archive(db, monkeypatch, tmp_path):
                 assert manifest['as_of'] == result['report']['as_of']
                 assert manifest['totals'] == result['report']['totals']
                 assert 'email-browser@example.com' not in '\n'.join(archive.read(n).decode() for n in archive.namelist())
+            # Every UI preset must reach the immutable downloaded ZIP, never the all-time file.
+            for days in (7, 14, 30, 90):
+                with page.expect_response(lambda r: r.url.endswith('/api/admin/analytics/p0/snapshot')) as response:
+                    page.get_by_role('button', name=f'{days} дней', exact=True).click()
+                payload = response.value.json()
+                assert payload['report']['period']['calendar_days'] == days
+                assert payload['report']['period']['daily_rows'] == days
+                with page.expect_download() as downloaded:
+                    page.get_by_role('button', name='Выгрузить для анализа', exact=True).click()
+                with zipfile.ZipFile(downloaded.value.path()) as archive:
+                    manifest = json.loads(archive.read('manifest.json'))
+                    assert manifest['period'] == payload['report']['period']
+                    assert len(list(csv.DictReader(io.StringIO(archive.read('daily.csv').decode())))) == days
+                assert page.get_by_test_id('archive-period').inner_text().find(payload['report']['period']['from']) >= 0
+            dates = page.locator('input[type=date]')
+            dates.nth(0).fill('2026-07-01')
+            assert page.get_by_role('button', name='Выгрузить для анализа', exact=True).count() == 0
+            dates.nth(1).fill('2026-07-18')
+            with page.expect_response(lambda r: r.url.endswith('/api/admin/analytics/p0/snapshot')) as response:
+                page.get_by_role('button', name='Рассчитать период', exact=True).click()
+            assert response.value.json()['report']['period']['daily_rows'] == 18
+            with page.expect_download() as downloaded:
+                page.get_by_role('button', name='Выгрузить для анализа', exact=True).click()
+            with zipfile.ZipFile(downloaded.value.path()) as archive:
+                assert json.loads(archive.read('manifest.json'))['period']['to_exclusive'] == '2026-07-19'
+            # A response arriving after another edit cannot resurrect the previous archive.
+            def edit_while_response_pending(route):
+                old_response = route.fetch()
+                page.evaluate("""async () => {
+                    const input = document.querySelectorAll('input[type=date]')[0];
+                    input.value = '2026-07-02'; input.dispatchEvent(new Event('input', { bubbles:true }));
+                    await new Promise(resolve => setTimeout(resolve, 20));
+                }""")
+                route.fulfill(response=old_response)
+            page.route('**/api/admin/analytics/p0/snapshot', edit_while_response_pending)
+            with page.expect_response(lambda r: r.url.endswith('/api/admin/analytics/p0/snapshot')):
+                page.get_by_role('button', name='Рассчитать период', exact=True).click()
+            page.wait_for_timeout(100)
+            assert page.get_by_role('button', name='Выгрузить для анализа', exact=True).count() == 0
+            page.unroute('**/api/admin/analytics/p0/snapshot', edit_while_response_pending)
+            with page.expect_response(lambda r: r.url.endswith('/api/admin/analytics/p0/snapshot')):
+                page.get_by_role('button', name='Рассчитать период', exact=True).click()
+            unexpected_downloads = []
+            page.on('download', unexpected_downloads.append)
+            def edit_while_archive_pending(route):
+                archive_response = route.fetch()
+                page.evaluate("""async () => {
+                    const input = document.querySelectorAll('input[type=date]')[0];
+                    input.value = '2026-07-03'; input.dispatchEvent(new Event('input', { bubbles:true }));
+                    await new Promise(resolve => setTimeout(resolve, 20));
+                }""")
+                route.fulfill(response=archive_response)
+            page.route('**/api/admin/analytics/p0/archives/*', edit_while_archive_pending)
+            with page.expect_response(lambda r: '/api/admin/analytics/p0/archives/' in r.url):
+                page.get_by_role('button', name='Выгрузить для анализа', exact=True).click()
+            page.wait_for_timeout(200)
+            assert not unexpected_downloads
+            assert page.get_by_role('button', name='Выгрузить для анализа', exact=True).count() == 0
             google_context.close(); context.close(); browser.close()
     finally:
         server.should_exit = True; thread.join(timeout=10)
         app.dependency_overrides.clear()
+        db.close(); local_engine.dispose()

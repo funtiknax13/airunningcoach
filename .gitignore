@@ -24,3 +24,4 @@ nginx/nginx-local.conf
 
 # Локальные dev-секреты (ключи ИИ для проверки плана)
 backend/scripts/dev_env.local.sh
+backend/BUILD_VERSION

@@ -36,7 +36,7 @@ jobs:
           cache-dependency-path: frontend-v2/package-lock.json
       - run: pip install -r backend/requirements.txt pytest playwright
       - run: python -m playwright install --with-deps chromium
-      - run: npm ci && node --test scripts/test-analytics-p0.mjs && npm run build
+      - run: npm ci && node --test scripts/test-analytics-*.mjs && npm run build
         working-directory: frontend-v2
       - run: python -m pytest -q --disable-warnings
         working-directory: backend
