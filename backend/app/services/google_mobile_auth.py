@@ -106,6 +106,7 @@ def login_user(claims: dict, db: Session, timezone_name: str | None = None) -> U
         name=(str(claims.get("name") or claims["email"].split("@")[0]))[:100],
         is_verified=True, onboarding_completed=False, is_premium=True,
         premium_until=datetime.now(timezone.utc) + timedelta(hours=48))
+    user.trial_ends_at = user.premium_until
     if timezone_name:
         from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
         try:

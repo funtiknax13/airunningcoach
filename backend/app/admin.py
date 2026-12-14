@@ -76,10 +76,27 @@ class UserAdmin(ModelView, model=User):
     column_details_exclude_list = [User.password_hash, User.verification_token,
                                     User.verification_token_expires]
     form_excluded_columns = [User.password_hash, User.verification_token,
+                              User.trial_ends_at,
                               User.verification_token_expires,
                               User.activities, User.goals,
                               User.workouts, User.chat_messages]
     page_size = 25
+
+    async def on_model_change(self, data, model, is_created, request):
+        if is_created:
+            return
+        from sqlalchemy.orm import object_session
+        from app.services.premium import lock_user
+        from app.analytics.events import aware, now
+        session = object_session(model)
+        if session is None: return
+        current = lock_user(session, model.id)
+        if current.is_premium and (current.premium_until is None or aware(current.premium_until)>now()):
+            until = data.get('premium_until',current.premium_until)
+            enabled = data.get('is_premium',current.is_premium)
+            if (not enabled or current.premium_until is None and until is not None
+                or current.premium_until is not None and until is not None and aware(until)<aware(current.premium_until)):
+                raise ValueError('Нельзя сокращать действующий Premium: обновите форму после оплаты или награды.')
 
 
 class ActivityAdmin(ModelView, model=Activity):

@@ -1,7 +1,8 @@
 # app/models.py
-from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey, Text, Boolean, JSON, Index
+from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey, Text, Boolean, JSON, Index, UniqueConstraint, CheckConstraint
 from sqlalchemy.orm import relationship, deferred
 from sqlalchemy.sql import func
+from sqlalchemy.dialects.postgresql import JSONB
 from app.database import Base
 
 
@@ -29,6 +30,7 @@ class User(Base):
     google_id = Column(String(128), nullable=True, unique=True, index=True)
     is_premium = Column(Boolean, default=False, nullable=False)
     premium_until = Column(DateTime(timezone=True), nullable=True)
+    trial_ends_at = Column(DateTime(timezone=True), nullable=True)
     # 0/1/2 — последний отправленный чекпоинт письма 48-часового триала
     # (0=приветствие, 1=напоминание, 2=истёк), не номер календарного дня.
     trial_last_email_stage = Column(Integer, nullable=True)
@@ -432,3 +434,71 @@ class AnalyticsLoss(Base):
     event_name = Column(String(40), nullable=False)
     day = Column(String(10), nullable=False)
     count = Column(Integer, nullable=False, default=0)
+
+
+class SurveyCampaignState(Base):
+    __tablename__ = 'survey_campaign_states'
+    campaign_code = Column(String(60), primary_key=True)
+    enabled = Column(Boolean, nullable=False, default=False)
+
+
+class SurveyVisit(Base):
+    __tablename__ = 'survey_visits'
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    current_at = Column(DateTime(timezone=True), nullable=False)
+    previous_at = Column(DateTime(timezone=True))
+    visit_key = Column(String(64), nullable=False)
+    return_detected_at = Column(DateTime(timezone=True))
+    return_previous_at = Column(DateTime(timezone=True))
+    return_basis = Column(String(30))
+
+
+class SurveyInvitation(Base):
+    __tablename__ = 'survey_invitations'
+    __table_args__ = (UniqueConstraint('user_id', 'campaign_code'),
+        CheckConstraint('reward_days > 0 AND reward_days <= 3'),
+        CheckConstraint('show_count >= 0 AND show_count <= 2'))
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    campaign_code = Column(String(60), nullable=False)
+    campaign_version = Column(Integer, nullable=False)
+    status = Column(String(20), nullable=False, default='invited')
+    eligibility_basis = Column(String(30), nullable=False)
+    reward_days = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False)
+    first_shown_at = Column(DateTime(timezone=True))
+    last_shown_at = Column(DateTime(timezone=True))
+    opened_at = Column(DateTime(timezone=True))
+    snoozed_until = Column(DateTime(timezone=True))
+    snooze_count = Column(Integer, nullable=False, default=0)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    dismissed_at = Column(DateTime(timezone=True))
+    completed_at = Column(DateTime(timezone=True), index=True)
+    show_count = Column(Integer, nullable=False, default=0)
+
+
+class SurveyResponse(Base):
+    __tablename__ = 'survey_responses'
+    id = Column(Integer, primary_key=True)
+    invitation_id = Column(Integer, ForeignKey('survey_invitations.id', ondelete='CASCADE'), nullable=False, unique=True)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    campaign_code = Column(String(60), nullable=False)
+    campaign_version = Column(Integer, nullable=False)
+    answers = Column(JSON().with_variant(JSONB(), 'postgresql'), nullable=False)
+    comment = Column(Text)
+    comment_deleted_at = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class SurveyReward(Base):
+    __tablename__ = 'survey_rewards'
+    __table_args__ = (UniqueConstraint('user_id', 'campaign_code'), CheckConstraint('reward_days > 0 AND reward_days <= 3'))
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    invitation_id = Column(Integer, ForeignKey('survey_invitations.id', ondelete='CASCADE'), nullable=False, unique=True)
+    campaign_code = Column(String(60), nullable=False)
+    reward_days = Column(Integer, nullable=False)
+    previous_premium_until = Column(DateTime(timezone=True))
+    new_premium_until = Column(DateTime(timezone=True))
+    granted_at = Column(DateTime(timezone=True), nullable=False)
+    source = Column(String(30), nullable=False, default='survey_reward')

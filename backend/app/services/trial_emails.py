@@ -54,6 +54,10 @@ def _is_trial_user(user: User) -> bool:
     (не оплаченная подписка, у которой premium_until на другом расстоянии)."""
     if not user.premium_until or not user.created_at:
         return False
+    # New registrations have an explicit trial origin; gifts never restart its emails.
+    if user.trial_ends_at is not None:
+        from app.analytics.events import aware
+        return aware(user.premium_until) == aware(user.trial_ends_at)
     created = user.created_at
     if created.tzinfo is None:
         created = created.replace(tzinfo=timezone.utc)
@@ -253,7 +257,7 @@ async def _run_payment_reconciliation() -> None:
     точную причину установить не удалось, т.к. логи бэкенда не пережили деплой).
     """
     from app.core.config import settings
-    from app.routers.payments import _yookassa_configured, activate_premium
+    from app.routers.payments import _yookassa_configured
 
     if not _yookassa_configured():
         return
@@ -286,21 +290,17 @@ async def _run_payment_reconciliation() -> None:
                 logger.warning("Payment reconciliation: verify failed for %s: %s", db_payment.yookassa_id, exc)
                 continue
 
-            from app.analytics.payments import observe
-            observe(db_payment, yk_payment)
             if yk_payment.status == "succeeded":
-                db_payment.status = "succeeded"
-                db_payment.paid_at = datetime.now(timezone.utc)
-                user = db.query(User).filter(User.id == db_payment.user_id).first()
-                if user:
-                    activate_premium(db_payment, user)
+                from app.services.premium import settle
+                settle(db, db_payment, yk_payment)
                 db.commit()
                 logger.warning(
                     "Payment reconciliation: recovered stuck payment %s (user_id=%s) — webhook never arrived",
                     db_payment.yookassa_id, db_payment.user_id,
                 )
             elif yk_payment.status == "canceled":
-                db_payment.status = "cancelled"
+                from app.services.premium import cancel
+                cancel(db,db_payment,yk_payment)
                 db.commit()
     finally:
         db.close()
@@ -331,10 +331,23 @@ def _try_acquire_lock() -> bool:
         return False
 
 
+async def _purge_survey_comments():
+    from app.surveys.service import purge_comments
+    with SessionLocal() as db:
+        try:
+            purge_comments(db); db.commit()
+        except Exception:
+            db.rollback()
+            logger.warning('survey_comment_retention_failed')
+
+
 def start_scheduler() -> None:
     if not _try_acquire_lock():
         logger.info("Trial scheduler: лок у другого воркера — пропускаем запуск")
         return
+    scheduler.add_job(_purge_survey_comments, trigger='interval', hours=24,
+        id='survey_comment_retention',replace_existing=True,
+        next_run_time=datetime.now(timezone.utc)+timedelta(minutes=1))
     scheduler.add_job(
         _run_trial_emails,
         trigger="interval",

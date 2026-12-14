@@ -6,6 +6,10 @@ _DEFAULT_SECRET_KEY = "your-secret-key-change-this-in-production"
 
 
 class Settings(BaseSettings):
+    SURVEYS_ENABLED: bool = False
+    SURVEYS_ACTIVE_FREE_ENABLED: bool = False
+    SURVEYS_ACTIVATION_BARRIER_ENABLED: bool = False
+    SURVEYS_RETURNING_USER_ENABLED: bool = False
     ANALYTICS_EXPORT_DIR: str = "/var/lib/airunningcoach-analytics"
     ANALYTICS_EXPORT_RETENTION_DAYS: int = 30
     ANALYTICS_APP_VERSION: str = "unknown"

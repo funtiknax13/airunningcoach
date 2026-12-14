@@ -6,10 +6,11 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.models import (User, Payment, Activity, ChatMessage, ApiUsage, Workout,
-    AnalyticsEvent, AnalyticsSession, AnalyticsCollection, AnalyticsLoss)
+    AnalyticsEvent, AnalyticsSession, AnalyticsCollection, AnalyticsLoss,
+    SurveyInvitation, SurveyResponse, SurveyReward)
 from app.analytics.events import aware, attribution, UTM
 
-SCHEMA_VERSION = '1.1.0'
+SCHEMA_VERSION = '1.2.0'
 
 
 def rows(db, model, names):
@@ -41,6 +42,10 @@ def capture(bind, include_excluded=False):
                 'messages': (ChatMessage, ('id', 'user_id', 'created_at', 'role', 'context_type')),
                 'usage': (ApiUsage, ('id', 'user_id', 'created_at', 'action')),
                 'workouts': (Workout, ('user_id',)),
+                'survey_invitations': (SurveyInvitation, ('id','user_id','campaign_code','campaign_version','created_at',
+                    'first_shown_at','last_shown_at','opened_at','snooze_count','dismissed_at','completed_at','eligibility_basis')),
+                'survey_responses': (SurveyResponse, ('invitation_id','user_id','campaign_code','campaign_version','answers','created_at')),
+                'survey_rewards': (SurveyReward, ('invitation_id','user_id','campaign_code','reward_days','granted_at')),
                 'events': (AnalyticsEvent, ('user_id', 'business_key', 'event_name', 'occurred_at', 'session_key', 'attributes')),
                 'sessions': (AnalyticsSession, ('session_key', 'user_id', 'created_at', 'attributes')),
             }
@@ -126,6 +131,8 @@ def build(f, from_date=None, to_date=None, share=False):
     dated += [aware(r['paid_at'] or r['created_at']) for r in f['payments'] if r['paid_at'] or r['created_at']]
     dated += [aware(r['created_at']) for r in f['messages'] if r['created_at']]
     dated += [aware(r['occurred_at']) for r in f['events'] if r['occurred_at']]
+    for name,field in (('survey_invitations','created_at'),('survey_responses','created_at'),('survey_rewards','granted_at')):
+        dated += [aware(r[field]) for r in f.get(name,[]) if r[field]]
     dated = [value for value in dated if value < as_of]
     start_day = date.fromisoformat(from_date) if from_date else min(dated, default=as_of).date()
     end_day = date.fromisoformat(to_date) if to_date else as_of.date() + timedelta(days=1)
@@ -299,6 +306,8 @@ def build(f, from_date=None, to_date=None, share=False):
             previous = {key: None for key in previous}
     from app.analytics.behavior import tables as behavior_tables
     tables.update(behavior_tables(f, core, start, end, share))
+    from app.surveys.reporting import tables as survey_tables
+    tables.update(survey_tables(f,start,end,share))
     def cohort_sum(key):
         values = [r.get(key) for r in campaigns]
         return sum(values) if all(v is not None for v in values) else None
@@ -341,6 +350,11 @@ def build(f, from_date=None, to_date=None, share=False):
             for name in ('registered', 'email_verified', 'google_verified', 'plan_applied', 'campaign_landing', 'registration_started')},
         'totals': current, 'previous_totals': previous, 'tables': tables,
         'metric_data_status': metric_status, 'utm_diagnostics': utm_diagnostics,
+        'survey_definition': {'invitation_counts':'invitation cohort by created_at; subsequent states observed as_of',
+            'answers_and_outcomes':'completion cohort by response created_at; only fully mature 168/336h outcomes',
+            'activity':'same P0.1 meaningful core; surveys and rewards excluded',
+            'causality':'post-survey outcomes are observational, not causal; only returning users can answer',
+            'comments':'not projected, never included in ZIP'},
         'behavior_definition': {'population': 'eligible_snapshot_accounts; selected_period excludes accounts born after observed_to and unknown birth times',
             'activity': 'observed activity_saved + real coach_message_sent + P0 plan_applied; UTC distinct days; polling and synthetic prompts excluded',
             'payer_segments': 'ever succeeded as_of, including unknown payment time, excluding known provider tests; not payer status at event time',

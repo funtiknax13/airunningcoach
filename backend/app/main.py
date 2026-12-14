@@ -18,6 +18,7 @@ from app.routers import analytics, auth, activities, goals, training, chat, ai_i
 from app.core.config import settings
 from app.analytics.events import install as install_analytics
 from app.routers import analytics_export
+from app.routers import surveys
 install_analytics()
 from app.services.trial_emails import start_scheduler, stop_scheduler
 
@@ -73,6 +74,7 @@ create_admin(app)
 # API роутеры — все под /api чтобы не конфликтовать с SPA-маршрутами
 app.include_router(analytics.router, prefix="/api")
 app.include_router(analytics_export.router, prefix="/api")
+app.include_router(surveys.router, prefix="/api")
 app.include_router(auth.router,        prefix="/api")
 app.include_router(activities.router,  prefix="/api")
 app.include_router(goals.router,       prefix="/api")

@@ -223,14 +223,14 @@ def test_share_and_archive_privacy_schema_and_human_money():
     f['payments'] = [payment(1, 987654, AS_OF - timedelta(days=1))]
     report = build(f, '2026-12-01', '2026-12-15')
     with zipfile.ZipFile(io.BytesIO(zip_bytes(report, 'p01-test', synthetic=True))) as z:
-        assert len(z.namelist()) == 11
+        assert len(z.namelist()) == 14
         assert set(z.namelist()) == set(HEADERS) | {'manifest.json','summary.md','dictionary.md'}
         for name, headers in HEADERS.items():
             assert next(csv.reader(io.StringIO(z.read(name).decode()))) == headers
         text = '\n'.join(z.read(n).decode() for n in z.namelist())
         assert all(secret not in text for secret in ('123456','654321','987654','user_id','@example','password','route_coordinates'))
         assert '499,00 ₽' in text and '0/0' not in text
-        assert json.loads(z.read('manifest.json'))['schema_version'] == '1.1.0'
+        assert json.loads(z.read('manifest.json'))['schema_version'] == '1.2.0'
         assert 'usage_distribution' in DICTIONARY
     shared = build(f, '2026-12-01', '2026-12-15', share=True)
     for name in ('usage_distribution.csv', 'engagement.csv', 'inactivity.csv'):

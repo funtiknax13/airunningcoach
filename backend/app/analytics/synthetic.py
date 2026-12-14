@@ -16,7 +16,9 @@ def main(argv=None):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
     from app.database import Base
-    from app.models import User, Activity, ChatMessage, Payment, AnalyticsCollection, AnalyticsEvent, AnalyticsSession
+    from app.models import (User, Activity, ChatMessage, Payment, AnalyticsCollection, AnalyticsEvent, AnalyticsSession,
+        SurveyInvitation, SurveyResponse, SurveyReward)
+    from app.surveys.campaigns import CAMPAIGNS
     from app.analytics.events import session_hash
     from app.analytics.report import capture, build
     from app.analytics.payments import observe
@@ -26,7 +28,9 @@ def main(argv=None):
     start = datetime(2026, 12, 1, tzinfo=timezone.utc)
     with Session(engine) as db:
         for name in ('registered', 'email_verified', 'google_verified', 'onboarding_completed',
-                     'plan_applied', 'activity_saved', 'coach_message_sent', 'campaign_landing', 'registration_started'):
+                     'plan_applied', 'activity_saved', 'coach_message_sent', 'campaign_landing', 'registration_started',
+                     'survey_eligible','survey_invited','survey_shown','survey_opened','survey_snoozed',
+                     'survey_dismissed','survey_completed','survey_reward_granted'):
             db.add(AnalyticsCollection(event_name=name, reliable_from=start))
         # Core inserts intentionally bypass ORM hooks: these represent historical dated facts.
         for n in range(10):
@@ -62,11 +66,25 @@ def main(argv=None):
                 if n != 7:
                     observe(p, SimpleNamespace(amount=SimpleNamespace(value='490.00', currency='RUB'), test=n == 1))
                 db.add(p)
+        for i,(code,c) in enumerate(CAMPAIGNS.items()):
+            uid=5+i
+            at=start+timedelta(days=12+i)
+            inv=SurveyInvitation(user_id=uid,campaign_code=code,campaign_version=1,status='completed',
+                eligibility_basis='activity_gap_proxy' if i==0 else 'observed_actions',reward_days=c['days'],
+                created_at=at,expires_at=at+timedelta(days=7),first_shown_at=at,last_shown_at=at,
+                opened_at=at,completed_at=at+timedelta(minutes=1),show_count=1,snooze_count=0)
+            db.add(inv); db.flush()
+            db.add(SurveyResponse(invitation_id=inv.id,user_id=uid,campaign_code=code,campaign_version=1,
+                answers={q['code']:q['choices'][0]['code'] for q in c['questions']},
+                comment='SYNTHETIC_COMMENT_NEVER_EXPORTED',created_at=inv.completed_at))
+            db.add(SurveyReward(invitation_id=inv.id,user_id=uid,campaign_code=code,reward_days=c['days'],
+                previous_premium_until=None,new_premium_until=at+timedelta(days=c['days']),
+                granted_at=inv.completed_at,source='survey_reward'))
         db.commit()
     f = capture(engine)
     f['as_of'] = datetime(2027, 2, 1, 12, tzinfo=timezone.utc)
     report = build(f)
-    path = write(report, args.out, synthetic=True, app_version='synthetic-p0')
+    path = write(report, args.out, synthetic=True, app_version='synthetic-p2-mvp')
     print(f'Synthetic-only aggregate ZIP: {path.name}')
     engine.dispose()
     return 0

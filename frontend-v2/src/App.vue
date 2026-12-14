@@ -6,10 +6,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, watch } from 'vue'
+import { useAuthStore } from '@/stores/auth'
+import { startSurveyVisits } from '@/utils/surveyVisits'
 import { useRouter } from 'vue-router'
 
 const router = useRouter()
+const auth = useAuthStore()
+watch(() => auth.user?.id, id => { if (id) startSurveyVisits(id) }, { immediate: true })
 // Пока роутер не завершит первую навигацию (включая асинхронную проверку
 // авторизации в router.beforeEach) — показываем спиннер, а не пустой экран.
 // Без этого при медленном /auth/me пользователь видит голый белый экран.

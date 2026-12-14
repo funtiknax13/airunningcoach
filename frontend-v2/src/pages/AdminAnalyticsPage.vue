@@ -1,6 +1,7 @@
 <template>
   <AppLayout>
     <AnalyticsExport />
+    <SurveyAdmin />
     <p class="hint">Ниже — прежние карточки за всё время / 30 дней. Деньги в них — локальные записи, включая неподтверждённую историю; Premium включает trial. Этапы — независимые множества. Выбранный период и подтверждённые суммы находятся в блоке P0 выше.</p>
     <template #header-actions>
       <RouterLink to="/admin" class="btn btn-secondary btn-sm">
@@ -90,6 +91,7 @@
 
 <script setup lang="ts">
 import AnalyticsExport from '@/components/admin/AnalyticsExport.vue'
+import SurveyAdmin from '@/components/admin/SurveyAdmin.vue'
 import { ref, computed, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'

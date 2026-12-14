@@ -68,7 +68,7 @@ async def register(user_data: UserCreate, db: Session = Depends(get_db)):
         timezone=user_data.timezone,
         is_verified=False,
         verification_token=token, verification_token_expires=expires,
-        is_premium=True, premium_until=trial_until,
+        is_premium=True, premium_until=trial_until, trial_ends_at=trial_until,
         onboarding_completed=False,
         utm_source=user_data.utm_source, utm_medium=user_data.utm_medium, utm_campaign=user_data.utm_campaign,
     )
@@ -418,7 +418,7 @@ async def google_callback(request: Request, code: str = "", state: str = "", db:
             name=name,
             google_id=google_id,
             is_verified=True,           # Верификация не нужна — Google уже подтвердил
-            is_premium=True, premium_until=trial_until,
+            is_premium=True, premium_until=trial_until, trial_ends_at=trial_until,
             onboarding_completed=False,
         )
         was_registered = True

@@ -51,6 +51,13 @@ def _is_premium_active(user: User, db: Session | None = None) -> bool:
         until = until.replace(tzinfo=timezone.utc)
     active = datetime.now(timezone.utc) < until
     if not active and db is not None:
+        from app.services.premium import lock_user
+        user = lock_user(db, user.id)
+        # A concurrent payment/reward may have renewed access since the first read.
+        if user.is_premium and (user.premium_until is None or
+                datetime.now(timezone.utc) < (user.premium_until.replace(tzinfo=timezone.utc)
+                    if user.premium_until.tzinfo is None else user.premium_until)):
+            return True
         # «Ленивый» сброс: премиум истёк — чистим флаг прямо здесь
         user.is_premium = False
         user.premium_until = None

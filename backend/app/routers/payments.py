@@ -40,22 +40,12 @@ def activate_premium(db_payment: Payment, user: User) -> None:
     """Продлевает Premium пользователю по успешному платежу. Не коммитит —
     решение о транзакции остаётся за вызывающим кодом. Используется из вебхука,
     /verify и фоновой сверки pending-платежей (app/services/trial_emails.py)."""
-    months, _ = PLANS[db_payment.plan]
-    now = datetime.now(timezone.utc)
-
-    # Продлеваем от текущей даты окончания, если Premium ещё активен
-    base = user.premium_until
-    if base and base.tzinfo is None:
-        base = base.replace(tzinfo=timezone.utc)
-    if not base or base < now:
-        base = now
-
-    user.is_premium = True
-    user.premium_until = base + timedelta(days=months * 30)
-    logger.info(
-        "Premium activated: user_id=%s plan=%s until=%s",
-        user.id, db_payment.plan, user.premium_until,
-    )
+    from sqlalchemy.orm import object_session
+    from app.services.premium import lock_user, extend
+    db = object_session(user)
+    if db is not None:
+        user = lock_user(db, user.id)
+    extend(user, PLANS[db_payment.plan][0] * 30)
 
 
 @router.post("/create")
@@ -191,22 +181,11 @@ async def payment_webhook(request: Request, db: Session = Depends(get_db)):
         )
         db.add(db_payment)
 
-    observe(db_payment, yk_payment)
-    if db_payment.status == "succeeded":
-        db.commit()
-        return {"status": "already_processed"}
-
-    # Обновляем статус платежа
-    db_payment.status = "succeeded"
-    db_payment.paid_at = datetime.now(timezone.utc)
-
-    # Активируем Premium
-    user = db.query(User).filter(User.id == db_payment.user_id).first()
-    if user:
-        activate_premium(db_payment, user)
+    from app.services.premium import settle
+    changed = settle(db, db_payment, yk_payment)
 
     db.commit()
-    return {"status": "ok"}
+    return {"status": "ok" if changed else "already_processed"}
 
 
 @router.get("/verify")
@@ -246,20 +225,18 @@ async def verify_payment(
         logger.warning("YooKassa verify error: %s", e)
         return {"status": db_payment.status}
 
-    observe(db_payment, yk_payment)
     if yk_status == "succeeded" and db_payment.status != "succeeded":
-        db_payment.status = "succeeded"
-        db_payment.paid_at = datetime.now(timezone.utc)
-
-        user = db.query(User).filter(User.id == current_user.id).first()
-        if user:
-            activate_premium(db_payment, user)
+        from app.services.premium import settle
+        settle(db, db_payment, yk_payment)
 
         db.commit()
 
     elif yk_status == "cancelled":
-        db_payment.status = "cancelled"
+        from app.services.premium import cancel
+        cancel(db,db_payment,yk_payment)
         db.commit()
+    else:
+        observe(db_payment, yk_payment)
 
     return {"status": yk_status}
 

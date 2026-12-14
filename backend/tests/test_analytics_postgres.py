@@ -48,7 +48,7 @@ def test_real_migration_roundtrip_preserves_existing_business_fields(pg):
         before = conn.execute(text('SELECT is_premium,premium_until,created_at FROM users')).one()
     assert command(url, '-m', 'alembic', 'upgrade', 'head').returncode == 0
     with engine.connect() as conn:
-        assert conn.execute(text('SELECT count(*) FROM analytics_collection')).scalar() == 9
+        assert conn.execute(text('SELECT count(*) FROM analytics_collection')).scalar() == 17
         assert conn.execute(text('SELECT count(*) FROM analytics_events')).scalar() == 0
         assert conn.execute(text('SELECT analytics_excluded FROM users')).scalar() is False
         assert conn.execute(text('SELECT is_premium,premium_until,created_at FROM users')).one() == before

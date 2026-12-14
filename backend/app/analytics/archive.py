@@ -21,6 +21,8 @@ HEADERS = {
     'inactivity.csv': 'scope bucket users_total users users_ratio ever_paid_users never_paid_users repeat_paid_users users_missing_activity_time basis data_status'.split(),
 }
 ARCHIVE = re.compile(r'^analytics-[a-f0-9]{32}\.zip$')
+from app.surveys.reporting import HEADERS as SURVEY_HEADERS
+HEADERS.update(SURVEY_HEADERS)
 
 
 def csv_text(headers, data):
@@ -112,7 +114,7 @@ def write(report, path, retention_days=30, app_version='unknown', synthetic=Fals
         return save()
 
 
-DICTIONARY = '''# Словарь P0, схема 1.1.0
+DICTIONARY = '''# Словарь P0/P2 MVP, схема 1.2.0
 
 Все даты UTC; интервалы [from, to_exclusive). Пустая CSV-ячейка означает NULL/unavailable.
 Суммы только в копейках, не рублях. Ratio = 0..1, пусто при знаменателе 0.
@@ -175,4 +177,17 @@ DICTIONARY = '''# Словарь P0, схема 1.1.0
 
 Внешний share-режим укрупняет кампании и даты, повторно считает distinct по исходным множествам,
 скрывает числовые ячейки с населением менее 5. Он не делает архив публичным/анонимным автоматически.
+
+P2: surveys.csv — когорта приглашённых в выбранном периоде, состояния до as_of;
+completion_ratio = completed_users / shown_users, NULL при нуле показов.
+survey_answers.csv — когорта завершивших в выбранном периоде, распределение по каждому вопросу;
+response_ratio = response_count / ответы на данный вопрос. Свободный текст не читается и не экспортируется.
+survey_outcomes.csv — та же когорта завершивших; payer_segment all/paid_before/never_paid_before/
+unknown_payment_time. Окна строго после ответа, до +168/+336 часов; eligible_for_d7/d14 — только
+полностью дозревшие; pending_d7/d14 и pending_observation (D14) — остальные. При нулевом зрелом
+знаменателе outcomes NULL. first_paid — первая известная оплата; repeat_paid — вторая или последующие
+известные оплаты. Неизвестный paid_at не подменяется датой создания и отмечается отдельным сегментом.
+Подарки не платежи и не содержательная активность. Отбор кампаний смещён к вернувшимся;
+последующая покупка не доказывает эффект награды. Новые таблицы в share полностью подавляются
+при малых группах, включая распределение ответов. Коды/версии кампаний стабильны.
 '''

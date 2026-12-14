@@ -1,5 +1,6 @@
 <template>
   <AppLayout>
+    <SurveyCard :ready="!pageLoading" />
     <div class="dash-grid">
 
       <!-- Left column -->
@@ -181,6 +182,7 @@
 </template>
 
 <script setup lang="ts">
+import SurveyCard from '@/components/SurveyCard.vue'
 import { ref, computed, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
