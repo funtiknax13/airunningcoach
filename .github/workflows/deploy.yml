@@ -3,6 +3,7 @@ name: Deploy
 on:
   push:
     branches: [master]
+  workflow_dispatch:
 
 jobs:
   deploy:
@@ -53,7 +54,8 @@ jobs:
           if [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || [ -z "$BEFORE" ]; then
             echo "backend=true" >> $GITHUB_OUTPUT
           else
-            git diff "$BEFORE" "${{ github.sha }}" --name-only | grep -q "^backend/" \
+            # Build configuration changes also require a new backend image.
+            git diff "$BEFORE" "${{ github.sha }}" --name-only | grep -Eq "^(backend/|docker-compose\.yml$|\.github/workflows/deploy\.yml$)" \
               && echo "backend=true" >> $GITHUB_OUTPUT \
               || echo "backend=false" >> $GITHUB_OUTPUT
           fi
