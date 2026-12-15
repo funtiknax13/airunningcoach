@@ -1,5 +1,5 @@
 <template>
-  <section v-if="invitation && visible" class="card survey-card" data-testid="survey-card">
+  <section v-if="invitation && visible && !autoOpen" class="card survey-card" data-testid="survey-card">
     <i class="fas fa-gift" aria-hidden="true"></i>
     <div><h3>Получите {{ invitation.reward_days }} дня Premium</h3>
       <p>Помогите сделать AI Running Coach удобнее. Всего {{ invitation.questions.length }} {{ invitation.questions.length === 1 ? 'вопрос' : 'вопроса' }} и около 30 секунд.</p>
@@ -49,11 +49,13 @@
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted, nextTick } from 'vue'
 import { clearCache } from '@/utils/cache'
+import { lockModalScroll } from '@/utils/modalScroll'
 import { api } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import { surveyVisitReady } from '@/utils/surveyVisits'
 export interface Invitation { id: number; campaign_code: string; reward_days: number; questions: { code: string; title: string; choices: { code: string; label: string }[] }[] }
-const props = defineProps<{ ready?: boolean; preview?: Invitation | null }>()
+const props = defineProps<{ ready?: boolean; preview?: Invitation | null; autoOpen?: boolean }>()
+const emit = defineEmits<{ 'preview-close': [] }>()
 const auth = useAuthStore()
 const invitation = ref<Invitation | null>(null), visible = ref(false), opened = ref(false), busy = ref(false), error = ref('')
 const step = ref(0), answers = ref<Record<string, string>>({}), comment = ref('')
@@ -62,10 +64,10 @@ const dialog = ref<HTMLElement>(), question = computed(() => invitation.value?.q
 const complete = computed(() => invitation.value?.questions.every(q => answers.value[q.code]))
 let timer: ReturnType<typeof setTimeout> | undefined, observer: IntersectionObserver | undefined, stopped = false, fetching = false
 let focusBefore: HTMLElement | null = null
-let previousOverflow = ''
+let releaseScroll: (() => void) | undefined
 watch(opened, value => {
-  if (value) { previousOverflow = document.body.style.overflow; document.body.style.overflow = 'hidden' }
-  else document.body.style.overflow = previousOverflow
+  if (value) releaseScroll = lockModalScroll()
+  else { releaseScroll?.(); releaseScroll = undefined }
 })
 function trapFocus(event: KeyboardEvent) {
   const controls = dialog.value?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled)')
@@ -98,10 +100,13 @@ async function show() {
 }
 watch(() => props.ready, ready => { if (ready && !props.preview) timer = setTimeout(show, 5000) }, { immediate: true })
 watch(() => props.preview, value => {
-  if (value) { invitation.value = value; visible.value = true; answers.value = {}; comment.value = ''; step.value = 0; success.value = null }
+  if (value) {
+    invitation.value = value; visible.value = true; answers.value = {}; comment.value = ''; step.value = 0; success.value = null
+    if (props.autoOpen) nextTick(open)
+  }
 }, { immediate: true })
 async function open() {
-  if (!invitation.value || blocked()) return
+  if (!invitation.value || (!(props.preview && props.autoOpen) && blocked())) return
   error.value = ''; busy.value = true
   try {
     if (!props.preview) {
@@ -113,8 +118,8 @@ async function open() {
   } catch (e) { error.value = e instanceof Error ? e.message : 'Не удалось открыть анкету' }
   finally { busy.value = false }
 }
-function close() { if (!busy.value) { opened.value = false; focusBefore?.focus() } }
-function finish() { opened.value = false; visible.value = false; focusBefore?.focus() }
+function close() { if (!busy.value) { opened.value = false; focusBefore?.focus(); if (props.preview) emit('preview-close') } }
+function finish() { opened.value = false; visible.value = false; focusBefore?.focus(); if (props.preview) emit('preview-close') }
 async function act(kind: string) {
   if (!invitation.value) return
   if (props.preview) { visible.value = false; return }
@@ -133,7 +138,7 @@ async function submit() {
   } catch (e) { error.value = e instanceof Error ? e.message : 'Не удалось отправить. Ответы сохранены на экране, попробуйте ещё раз.' }
   finally { busy.value = false }
 }
-onUnmounted(() => { stopped = true; clearTimeout(timer); observer?.disconnect(); if (opened.value) document.body.style.overflow = previousOverflow })
+onUnmounted(() => { stopped = true; clearTimeout(timer); observer?.disconnect(); releaseScroll?.() })
 </script>
 
 <style scoped>

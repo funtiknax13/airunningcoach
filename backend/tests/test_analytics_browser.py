@@ -192,7 +192,7 @@ def test_local_browser_email_google_tools_archive(monkeypatch, tmp_path):
                     manifest = json.loads(archive.read('manifest.json'))
                     assert manifest['period'] == payload['report']['period']
                     assert len(list(csv.DictReader(io.StringIO(archive.read('daily.csv').decode())))) == days
-                assert page.get_by_test_id('archive-period').inner_text().find(payload['report']['period']['from']) >= 0
+                assert page.get_by_test_id('archive-period').get_attribute('data-from') == payload['report']['period']['from']
             dates = page.locator('input[type=date]')
             dates.nth(0).fill('2026-07-01')
             assert page.get_by_role('button', name='Выгрузить для анализа', exact=True).count() == 0

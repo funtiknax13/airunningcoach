@@ -277,3 +277,24 @@ def test_precollection_survey_metrics_unavailable(db):
     f=capture(db.get_bind()); f['as_of']=NOW
     data=build(f,'2026-11-01','2026-11-03')['tables']
     assert all(r['data_status']=='historically_unavailable' and r['invited_users'] is None for r in data['surveys.csv'])
+
+
+def test_admin_conditions_and_campaign_scoped_comments(client,db):
+    admin=runner(db,is_admin=True)
+    first=runner(db); second=runner(db)
+    a=invitation(db,first,'active_free_v1'); b=invitation(db,second,'activation_barrier_v1')
+    service.submit(db,first,a.id,answers('active_free_v1'),'Comment A')
+    service.submit(db,second,b.id,answers('activation_barrier_v1'),'Comment B'); db.commit()
+    response=client.get('/api/admin/surveys/stats',headers=auth(admin))
+    assert response.status_code==200
+    campaigns=response.json()['campaigns']
+    assert {c['priority'] for c in campaigns}=={1,2,3}
+    for c in campaigns:
+        assert c['description'] and c['conditions'] and c['shared_conditions'] and c['participation_rules']
+        assert c['reward_days']==CAMPAIGNS[c['campaign_code']]['days']
+    for code,expected in [('active_free_v1',['Comment A']),('activation_barrier_v1',['Comment B']),('returning_user_v1',[])]:
+        response=client.get('/api/admin/surveys/responses',params={'campaign_code':code},headers=auth(admin))
+        assert response.status_code==200 and response.json()['total']==len(expected)
+        assert [r['comment'] for r in response.json()['items']]==expected
+    assert client.get('/api/admin/surveys/responses?campaign_code=invalid',headers=auth(admin)).status_code==422
+    assert client.get('/api/admin/surveys/responses?campaign_code=active_free_v1',headers=auth(first)).status_code==403

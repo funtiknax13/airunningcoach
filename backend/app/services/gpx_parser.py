@@ -62,12 +62,14 @@ def _compute_splits(points: list) -> list:
     km_start_idx = 0
     km_dist = 0.0
     km_num = 1
+    total_dist_km = 0.0
     km_hrs = []
 
     for i in range(1, len(points)):
         p, prev = points[i], points[i-1]
         seg = _haversine(prev["lat"], prev["lon"], p["lat"], p["lon"])
         km_dist += seg / 1000
+        total_dist_km += seg / 1000
 
         if p.get("hr"): km_hrs.append(p["hr"])
 
@@ -82,6 +84,8 @@ def _compute_splits(points: list) -> list:
                 elapsed_min = (t_end - t_start).total_seconds() / 60
                 splits.append({
                     "km":     km_num,
+                    "dist_km": round(km_dist, 6), "start_km": round(total_dist_km-km_dist, 6), "end_km": round(total_dist_km, 6),
+                    "dur_min": round(elapsed_min, 6) if elapsed_min > 0 else None,
                     "pace":   round(elapsed_min / km_dist, 2) if elapsed_min > 0 else None,
                     "avg_hr": round(sum(km_hrs)/len(km_hrs)) if km_hrs else None,
                 })
@@ -99,6 +103,8 @@ def _compute_splits(points: list) -> list:
             elapsed_min = (t_end - t_start).total_seconds() / 60
             splits.append({
                 "km":     km_num,
+                "dist_km": round(km_dist, 6), "start_km": round(total_dist_km-km_dist, 6), "end_km": round(total_dist_km, 6),
+                "dur_min": round(elapsed_min, 6) if elapsed_min > 0 else None,
                 "pace":   round(elapsed_min / km_dist, 2) if elapsed_min > 0 else None,
                 "avg_hr": round(sum(km_hrs)/len(km_hrs)) if km_hrs else None,
             })

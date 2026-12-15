@@ -9,7 +9,7 @@ from app.dependencies import get_current_user, get_current_admin
 from app.models import User, SurveyCampaignState, SurveyResponse
 from app.core.config import settings
 from app.surveys import service
-from app.surveys.campaigns import CAMPAIGNS, public, COMMENT_RETENTION_DAYS
+from app.surveys.campaigns import CAMPAIGNS, public, admin_details, COMMENT_RETENTION_DAYS
 
 router = APIRouter(tags=['surveys'])
 
@@ -56,7 +56,7 @@ def stats(response:Response, db:Session=Depends(get_db), admin:User=Depends(get_
     f=capture(db.get_bind())
     report=tables(f,f['as_of']-timedelta(days=3660),f['as_of'])
     return {'enabled':settings.SURVEYS_ENABLED,'as_of':f['as_of'].isoformat(),
-        'campaigns':[{**public(code),'enabled':service.enabled(db,code)} for code in CAMPAIGNS],**report}
+        'campaigns':[{**public(code),**admin_details(code),'enabled':service.enabled(db,code)} for code in CAMPAIGNS],**report}
 
 @router.patch('/admin/surveys/campaigns/{code}')
 def toggle(code:str, body:Toggle, db:Session=Depends(get_db), admin:User=Depends(get_current_admin)):
@@ -74,11 +74,15 @@ def preview(code:str, admin:User=Depends(get_current_admin)):
     return {**public(code),'id':0,'preview':True,'eligibility_basis':'preview','expires_at':None}
 
 @router.get('/admin/surveys/responses')
-def comments(response:Response, page:int=Query(default=1,ge=1), db:Session=Depends(get_db), admin:User=Depends(get_current_admin)):
+def comments(response:Response, page:int=Query(default=1,ge=1), campaign_code:str|None=None,
+             db:Session=Depends(get_db), admin:User=Depends(get_current_admin)):
     response.headers['Cache-Control']='no-store, private'
     q=db.query(SurveyResponse).join(User,User.id==SurveyResponse.user_id).filter(
         User.is_admin.is_(False),User.analytics_excluded.is_(False),SurveyResponse.comment.is_not(None),
         SurveyResponse.created_at > service.now()-timedelta(days=COMMENT_RETENTION_DAYS))
+    if campaign_code is not None:
+        if campaign_code not in CAMPAIGNS: raise HTTPException(422,'Неизвестная кампания')
+        q=q.filter(SurveyResponse.campaign_code==campaign_code)
     return {'page':page,'total':q.count(),'items':[{'id':r.id,'campaign_code':r.campaign_code,
         'created_at':r.created_at,'comment':r.comment} for r in q.order_by(SurveyResponse.id.desc()).offset((page-1)*25).limit(25)]}
 

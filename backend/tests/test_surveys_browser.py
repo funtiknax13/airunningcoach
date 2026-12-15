@@ -33,7 +33,9 @@ def test_survey_mobile_desktop_submit_retry_admin_preview(monkeypatch,tmp_path):
     with sessions() as db:
         for width in (360,390,430,1280):
             u=User(email=f'qa-{width}@example.invalid',name='Private QA',password_hash='synthetic',created_at=at-timedelta(days=30),
-                is_verified=True,onboarding_completed=True,is_premium=False)
+                is_verified=True,onboarding_completed=True,is_premium=False,
+                utm_source='source_'+('long_campaign_label_'*4))
+            if width==360: u.created_at=at-timedelta(days=5)
             db.add(u); db.flush()
             for d in (1,2,3,4): db.add(Activity(user_id=u.id,date=at-timedelta(days=d),created_at=at-timedelta(days=d),distance_km=5,duration_min=30,pace_min_per_km=6))
             ids.append(u.id)
@@ -79,7 +81,7 @@ def test_survey_mobile_desktop_submit_retry_admin_preview(monkeypatch,tmp_path):
                 page.get_by_role('button',name='Назад',exact=True).click()
                 expect(page.get_by_label('Мне хватает бесплатной версии',exact=True)).to_be_checked()
                 page.get_by_role('button',name='Далее',exact=True).click()
-                text='<script>window.SURVEY_XSS=true</script> PRIVATE_QA_COMMENT'
+                text='<script>window.SURVEY_XSS=true</script> PRIVATE_QA_COMMENT '+('x'*300)
                 page.get_by_placeholder('Например, что хотелось бы изменить в приложении').fill(text)
                 assert page.locator('textarea.ym-disable-keys').count()==1
                 # Retry after the server committed but the client lost the response.
@@ -108,15 +110,61 @@ def test_survey_mobile_desktop_submit_retry_admin_preview(monkeypatch,tmp_path):
             token=create_access_token({'sub':str(aid)})
             context.add_init_script("localStorage.setItem('access_token',"+repr(token)+")")
             monkeypatch.setattr(settings,'ANALYTICS_EXPORT_DIR',str(tmp_path/'private_exports'))
-            page=context.new_page(); page.goto(origin+'/admin/analytics')
-            expect(page.get_by_text('PRIVATE_QA_COMMENT',exact=False).first).to_be_visible()
-            assert page.evaluate('window.SURVEY_XSS !== true')
+            page=context.new_page()
+            requests=[]
+            page.on('request',lambda r:requests.append(r.url))
+            page.goto(origin+'/admin/analytics?tab=surveys')
+            expect(page.locator('.survey-tile')).to_have_count(3)
+            assert not any('/api/admin/analytics/p0/snapshot' in url for url in requests)
             with sessions() as db: before=(db.query(SurveyReward).count(),db.query(SurveyResponse).count(),db.query(SurveyInvitation).count())
-            for index in range(3):
-                page.get_by_role('button',name='Предпросмотр',exact=True).nth(index).click()
-                page.get_by_role('button',name='Ответить и получить Premium',exact=True).click()
-                expect(page.get_by_role('dialog')).to_be_visible()
-                page.get_by_role('button',name='Закрыть анкету',exact=True).click()
+            def no_horizontal_overflow():
+                assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), page.evaluate('({width:innerWidth,scroll:document.documentElement.scrollWidth})')
+                if page.get_by_role('dialog').count():
+                    assert page.get_by_role('dialog').evaluate('(el) => el.scrollWidth <= el.clientWidth')
+                if page.locator('.dialog-content').count():
+                    assert page.locator('.dialog-content').evaluate('(el) => el.scrollWidth <= el.clientWidth')
+            for width in (360,390,430,1280):
+                page.set_viewport_size({'width':width,'height':900})
+                for theme in ('light','dark'):
+                    page.evaluate('(theme) => document.documentElement.setAttribute("data-theme",theme)',theme)
+                    page.locator('[data-campaign="active_free_v1"]').click()
+                    expect(page.get_by_role('dialog',name='Активный бесплатный пользователь')).to_be_visible()
+                    expect(page.get_by_text('Кому показывается',exact=True)).to_be_visible()
+                    no_horizontal_overflow()
+                    page.screenshot(path=str(tmp_path/f'admin-campaign-{width}-{theme}.png'))
+                    page.get_by_role('tab',name='Результаты',exact=True).click(); no_horizontal_overflow()
+                    page.get_by_role('tab',name='Комментарии',exact=True).click()
+                    expect(page.get_by_text('PRIVATE_QA_COMMENT',exact=False).first).to_be_visible()
+                    assert page.evaluate('window.SURVEY_XSS !== true')
+                    no_horizontal_overflow()
+                    page.get_by_role('tab',name='Вопросы',exact=True).click()
+                    page.get_by_role('button',name='Предпросмотр',exact=True).click()
+                    expect(page.get_by_role('dialog').get_by_text('Вопрос 1 из 2',exact=True)).to_be_visible()
+                    page.get_by_role('button',name='Закрыть анкету',exact=True).click()
+                    expect(page.get_by_role('dialog',name='Активный бесплатный пользователь')).to_be_visible()
+                    page.get_by_role('button',name='Закрыть кампанию',exact=True).click()
+                    expect(page.get_by_role('dialog')).to_have_count(0)
+                    assert page.evaluate('document.body.style.overflow !== "hidden"')
+                    page.screenshot(path=str(tmp_path/f'admin-surveys-{width}-{theme}.png'),full_page=True)
+                    page.get_by_role('tab',name='Обзор',exact=True).click()
+                    expect(page.get_by_test_id('archive-period')).to_be_visible()
+                    no_horizontal_overflow()
+                    page.screenshot(path=str(tmp_path/f'admin-overview-{width}-{theme}.png'),full_page=True)
+                    page.get_by_role('tab',name='Опросы',exact=True).click()
+            # Comments are selected on the server, not filtered from a global page.
+            page.locator('[data-campaign="returning_user_v1"]').click()
+            page.get_by_role('tab',name='Комментарии',exact=True).click()
+            expect(page.get_by_text('Комментариев пока нет',exact=False)).to_be_visible()
+            page.get_by_role('button',name='Закрыть кампанию',exact=True).click()
+            # Configuration enabled is different from the effective launch state.
+            monkeypatch.setattr(settings,'SURVEYS_ENABLED',False)
+            page.get_by_role('button',name='Обновить',exact=True).click()
+            expect(page.locator('[data-campaign="active_free_v1"]').get_by_text('Готов к запуску',exact=True)).to_be_visible()
+            page.locator('[data-campaign="active_free_v1"]').click()
+            page.get_by_role('button',name='Выключить кампанию',exact=True).click()
+            expect(page.get_by_role('button',name='Подготовить кампанию',exact=True)).to_be_visible()
+            page.get_by_role('button',name='Закрыть кампанию',exact=True).click()
+            expect(page.locator('[data-campaign="active_free_v1"]').get_by_text('Выключен',exact=True)).to_be_visible()
             with sessions() as db: assert before==(db.query(SurveyReward).count(),db.query(SurveyResponse).count(),db.query(SurveyInvitation).count())
             context.close(); browser.close()
     finally:

@@ -26,6 +26,8 @@ from app.models import User, Activity, Goal, Workout, ChatMessage, PlanJob
 from app.services.workout_verification import STATUS_LABELS
 from app.services import chat_prefs, plan_ai, plan_service
 from app.services.zones import fmt_pace as _zone_pace
+from app.services.coach_periods import week_context
+from app.services.coach_phases import INTERPRETATION_RULES, plan_context
 
 logger = logging.getLogger(__name__)
 
@@ -386,6 +388,9 @@ def _build_user_context(user: User, db: Session, activity_limit: int = 60) -> st
     else:
         lines.append("\n=== ПЛАН ===\nПлан не сформирован.")
 
+    lines.append('\n=== КАЛЕНДАРНЫЕ НЕДЕЛИ И ПОСЛЕДНИЕ 168 ЧАСОВ ===\n' +
+        json.dumps(week_context(user,db),ensure_ascii=False,default=str))
+    lines.append(INTERPRETATION_RULES)
     return "\n".join(lines)
 
 
@@ -621,7 +626,13 @@ def analyze_workout_completion(workout_id: int, activity_id: int, user_id: int) 
         if workout.distance_km:
             plan_parts.append(f"{workout.distance_km} км")
         if workout.target_pace_min_km:
-            plan_parts.append(f"целевой темп {_fmt_pace(workout.target_pace_min_km)}/км")
+            meaning = 'расчётный средний темп всего занятия' if isinstance(workout.plan_structure,dict) and workout.plan_structure.get('version')==2 else 'темп старого плана (назначение неизвестно)'
+            plan_parts.append(f"{meaning} {_fmt_pace(workout.target_pace_min_km)}/км")
+
+        plan = plan_context(workout)
+        phases = plan.pop('phases')
+        plan.update(phases=phases[:12],phase_count=len(phases),phases_preview_truncated=len(phases)>12 or plan['phases_truncated'])
+        plan_parts.append('этапы и цели: '+json.dumps(plan,ensure_ascii=False,default=str))
 
         pace_str = f"{_fmt_pace(activity.pace_min_per_km)}/км" if activity.pace_min_per_km else "—"
         fact = f"факт — {activity.distance_km} км, {_fmt_time(activity.duration_min)}, темп {pace_str}"
@@ -684,7 +695,8 @@ def _check_ai_verdict_against_code(workout: Workout, activity: Activity) -> None
         if workout.distance_km:
             plan_parts.append(f"{workout.distance_km} км")
         if workout.target_pace_min_km:
-            plan_parts.append(f"целевой темп {_fmt_pace(workout.target_pace_min_km)}/км")
+            meaning = 'расчётный средний темп всего занятия' if isinstance(workout.plan_structure,dict) and workout.plan_structure.get('version')==2 else 'темп старого плана (назначение неизвестно)'
+            plan_parts.append(f"{meaning} {_fmt_pace(workout.target_pace_min_km)}/км")
         if workout.plan_structure:
             plan_parts.append(f"структура: {json.dumps(workout.plan_structure, ensure_ascii=False)}")
 
@@ -707,7 +719,7 @@ def _check_ai_verdict_against_code(workout: Workout, activity: Activity) -> None
         )
         resp = _chat_sync(
             messages=[
-                {"role": "system", "content": "Ты оцениваешь соответствие пробежки плану тренировки. Отвечай только JSON, без пояснений вне JSON."},
+                {"role": "system", "content": INTERPRETATION_RULES + "Ты оцениваешь соответствие пробежки плану тренировки. Отвечай только JSON, без пояснений вне JSON."},
                 {"role": "user", "content": prompt},
             ],
             max_tokens=150,

@@ -106,6 +106,8 @@ def _compute_splits(records: list) -> list:
             seg_dist = dist_km - km_base_dist
             splits.append({
                 "km":     km_num,
+                "dist_km": round(seg_dist, 6), "start_km": round(km_base_dist, 6), "end_km": round(dist_km, 6),
+                "dur_min": round(elapsed_min, 6) if elapsed_min > 0 else None,
                 # seg_dist > 0 гарантирован условием запуска блока — реальная защита
                 # нужна от elapsed_min <= 0 (дублирующиеся/невозрастающие таймстампы),
                 # без неё pace=0.0 выглядел бы как честный "0:00/км".
@@ -124,6 +126,8 @@ def _compute_splits(records: list) -> list:
         seg_dist = last_dist_km - km_base_dist
         splits.append({
             "km":     km_num,
+            "dist_km": round(seg_dist, 6), "start_km": round(km_base_dist, 6), "end_km": round(last_dist_km, 6),
+            "dur_min": round(elapsed_min, 6) if elapsed_min > 0 else None,
             "pace":   round(elapsed_min / seg_dist, 2) if elapsed_min > 0 and seg_dist > 0 else None,
             "avg_hr": round(sum(km_hrs)/len(km_hrs)) if km_hrs else None,
         })

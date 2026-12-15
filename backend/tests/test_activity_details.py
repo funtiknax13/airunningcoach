@@ -89,7 +89,7 @@ def test_track_window_uses_km_and_never_returns_coordinates(db, activity):
     assert page["sampled_recording"]
 
 
-@pytest.mark.parametrize("section", ["overview", "splits", "laps", "analysis", "track", "notes"])
+@pytest.mark.parametrize("section", ["overview", "splits", "laps", "analysis", "track", "notes", "plan", "phase_analysis"])
 def test_every_section_checks_ownership(db, activity, section):
     _, run = activity
     other = User(email="other-details@example.com", password_hash="x", name="Other")

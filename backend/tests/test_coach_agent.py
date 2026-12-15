@@ -17,7 +17,7 @@ from app.auth import create_access_token
 from app.core.config import settings
 from app.database import get_db
 from app.main import app
-from app.models import Activity, ApiUsage, ChatMessage, User, Workout
+from app.models import Activity, ApiUsage, ChatMessage, Goal, PlanPreference, User, Workout
 from app.services import coach_agent as agent
 
 MONDAY = date(2026, 11, 2)
@@ -81,6 +81,95 @@ def ready_tools(user, db):
     tools.summary()
     tools.calendar(MONDAY)
     return tools
+
+
+def test_summary_explicitly_reports_no_goals_despite_old_note_and_profile(user, db):
+    user.running_goal = 'half_marathon'
+    db.add(PlanPreference(user_id=user.id, note='Полумарафон 06.12.2026', note_expires_at=None))
+    db.commit()
+    summary = agent.CoachTools(user, db).summary()
+    assert summary['goals'] == []
+    assert summary['goals_state'] == {'status': 'none', 'count': 0,
+        'message': 'Активных целей нет.', 'source': 'current_database'}
+    assert summary['profile']['running_goal'] == 'half_marathon'
+    assert summary['preferences']['note'] == 'Полумарафон 06.12.2026'
+
+
+def test_goal_cancel_reactivate_and_edit_refresh_summary(user, db, client):
+    from sqlalchemy import update
+    g = Goal(user_id=user.id, goal_type='half_marathon', target_date=datetime(2026, 12, 6),
+        target_distance_km=21.1, target_time_min=120, description='Original')
+    db.add(g); db.commit()
+    tools = agent.CoachTools(user, db)
+    assert tools.summary()['goals_state']['status'] == 'active'
+    assert client.patch(f'/api/goals/{g.id}/abandon', headers=headers(user)).status_code == 200
+    assert tools.summary()['goals_state']['status'] == 'none'
+    assert client.patch(f'/api/goals/{g.id}/reactivate', headers=headers(user)).status_code == 200
+    assert tools.summary()['goals_state']['status'] == 'active'
+    # An edit from another connection must replace the ORM identity's stale fields.
+    with db.get_bind().begin() as connection:
+        connection.execute(update(Goal).where(Goal.id == g.id).values(description='Updated', target_time_min=110))
+    result = tools.summary()['goals']
+    assert len(result) == 1 and result[0]['id'] == g.id and result[0]['status'] == 'active'
+    assert result[0]['description'] == 'Updated' and result[0]['target_time_min'] == 110
+
+
+def test_current_goals_only_reads_owned_active_records(user, db):
+    other = User(email='goals-other@example.invalid', password_hash='x', name='Other')
+    db.add(other); db.flush()
+    owned = Goal(user_id=user.id, goal_type='10k', is_active=True)
+    db.add_all([owned, Goal(user_id=user.id, goal_type='half_marathon', is_active=False, is_abandoned=True),
+        Goal(user_id=user.id, goal_type='5k', is_active=False, is_achieved=True),
+        Goal(user_id=other.id, goal_type='full_marathon', is_active=True)])
+    db.commit()
+    state = agent.current_goals(user.id, db)
+    assert state['goals_state']['count'] == 1
+    assert [g['id'] for g in state['goals']] == [owned.id]
+
+
+def test_chat_receives_current_goal_state_without_calling_tools(user, db, client, monkeypatch):
+    g = Goal(user_id=user.id, goal_type='half_marathon', target_date=datetime(2026, 12, 6))
+    db.add(g); db.commit()
+    history = [ChatMessage(user_id=user.id, role='ai', content='Готовимся к полумарафону 06.12.2026'),
+               ChatMessage(user_id=user.id, role='user', content='Как идут дела?')]
+    seen = script(monkeypatch, model_response(text='Ответ 1'), model_response(text='Ответ 2'), model_response(text='Ответ 3'))
+    for action in (None, 'abandon', 'reactivate'):
+        if action:
+            assert client.patch(f'/api/goals/{g.id}/{action}', headers=headers(user)).status_code == 200
+        result = asyncio.run(agent.respond(user, db, history))
+        assert not result.unavailable
+    states = [json.loads(turn[1]['content'].split('\n', 1)[1]) for turn in seen]
+    assert [s['goals_state']['status'] for s in states] == ['active', 'none', 'active']
+    assert states[1]['goals'] == []
+    assert all(agent.GOAL_CONTEXT_RULES in turn[0]['content'] for turn in seen)
+
+
+def test_activity_analysis_receives_empty_goal_state_and_priority_rules(user, db, monkeypatch):
+    db.add(Goal(user_id=user.id, goal_type='half_marathon', is_active=False, is_abandoned=True))
+    db.add(PlanPreference(user_id=user.id, note='Полумарафон 06.12.2026'))
+    db.commit()
+    activity = db.query(Activity).filter_by(user_id=user.id).first()
+    seen = []
+    async def complete(messages):
+        seen.append(copy.deepcopy(messages))
+        return model_response(text='Разбор')
+    monkeypatch.setattr(agent, '_analysis_completion', complete)
+    assert not asyncio.run(agent.analyze_activity(user, db, activity.id, 'Разбери тренировку')).unavailable
+    initial = seen[0]
+    assert agent.GOAL_CONTEXT_RULES in initial[0]['content']
+    context = json.loads(initial[1]['content'].split('\nДанные приложения:\n', 1)[1])['training_context']
+    assert context['goals_state']['status'] == 'none' and context['goals'] == []
+    assert context['preferences']['note'] == 'Полумарафон 06.12.2026'
+
+
+def test_failed_goal_read_is_not_reported_as_no_goals(user, db, monkeypatch):
+    from sqlalchemy.exc import SQLAlchemyError
+    original = db.query
+    def query(*entities, **kwargs):
+        if entities == (Goal,): raise SQLAlchemyError('Synthetic database failure')
+        return original(*entities, **kwargs)
+    monkeypatch.setattr(db, 'query', query)
+    with pytest.raises(SQLAlchemyError): agent.current_goals(user.id, db)
 
 
 def model_response(*calls, text=None):
