@@ -223,6 +223,8 @@ export default {
       filterOpen: 'Открытые',
       filterClosed: 'Закрытые',
       backList: 'К списку',
+      prevPage: 'Предыдущая страница',
+      nextPage: 'Следующая страница',
       close: 'Закрыть',
       reopen: 'Открыть заново',
       staffYou: 'Вы (поддержка)',

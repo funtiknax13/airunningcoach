@@ -223,6 +223,8 @@ export default {
       filterOpen: 'Open',
       filterClosed: 'Closed',
       backList: 'Back to list',
+      prevPage: 'Previous page',
+      nextPage: 'Next page',
       close: 'Close',
       reopen: 'Reopen',
       staffYou: 'You (support)',
