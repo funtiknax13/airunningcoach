@@ -498,7 +498,13 @@ async function generate(){
       body: JSON.stringify({ mode:state.mode, terrain:state.terrain, no_steps:state.noSteps, km:state.km, seed:state.seed,
         start:state.start, finish:state.finish }) });
     var data = await res.json().catch(function(){ return {}; });
-    if(!res.ok){ toast((data && data.detail) || 'Не удалось построить маршрут',true); return; }
+    if(!res.ok){
+      var detail = data && typeof data.detail === 'string' ? data.detail : null;
+      toast(detail || (res.status===504 ? 'Сервис маршрутов не успел ответить. Попробуйте позже.'
+        : res.status>=500 ? 'Сервис маршрутов временно недоступен. Попробуйте позже.'
+        : 'Не удалось построить маршрут (HTTP '+res.status+'). Попробуйте изменить точки или дистанцию.'),true);
+      return;
+    }
     if(!data.coords || !data.coords.length){ toast('Маршрут не найден — попробуйте другую точку или дистанцию',true); return; }
     drawRoute(data, loop);
   }catch(err){ toast('Ошибка сети: '+err.message, true); }

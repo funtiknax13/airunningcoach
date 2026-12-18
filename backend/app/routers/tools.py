@@ -2,6 +2,7 @@
 """Публичные бесплатные инструменты (лид-магниты) — без авторизации."""
 import math
 import time
+import logging
 
 import httpx
 from fastapi import APIRouter, HTTPException, UploadFile, File, Request
@@ -77,6 +78,7 @@ async def analyze_public_activity(request: Request, file: UploadFile = File(...)
 
 # ── Генератор маршрутов (OpenRouteService через серверный ключ) ─────────────────
 ORS_URL = "https://api.openrouteservice.org/v2/directions/"
+logger = logging.getLogger(__name__)
 ORS_MAX_M = 100000          # потолок длины маршрута у бесплатного ORS (100 км)
 _LOOP_TOL = 0.05            # целимся в ±5% по длине кольца
 _LOOP_TRIES = 5            # попыток коррекции длины
@@ -135,6 +137,7 @@ async def generate_route(req: RouteRequest, request: Request):
     браузер не утекает; для колец здесь же выполняется замкнутая коррекция длины
     (round_trip сильно промахивается по длине и зависит от seed)."""
     if not settings.ORS_API_KEY:
+        logger.warning("Route provider is not configured")
         raise HTTPException(status_code=503, detail="Генерация маршрутов пока недоступна.")
     _check_rate_limit(request.client.host if request.client else "unknown")
 
@@ -150,15 +153,42 @@ async def generate_route(req: RouteRequest, request: Request):
         async def call(body: dict) -> dict:
             try:
                 r = await client.post(ORS_URL + profile + "/geojson", headers=headers, json=body)
-            except httpx.HTTPError:
+            except httpx.HTTPError as error:
+                logger.warning("Route provider connection failed (type=%s)", type(error).__name__)
                 raise HTTPException(status_code=502, detail="Сервис маршрутов недоступен, попробуйте позже.")
-            data = r.json() if r.content else {}
+            # Do not log bodies, URLs, coordinates or the Authorization header.
+            # Gateways can return HTML; parsing it as JSON used to produce a 500.
+            if r.status_code in (401, 403):
+                logger.warning("Route provider denied access (status=%s)", r.status_code)
+                raise HTTPException(status_code=503, detail="Сервис маршрутов временно недоступен: ошибка доступа к сервису.")
+            if r.status_code == 429:
+                logger.warning("Route provider rate limit reached")
+                raise HTTPException(status_code=503, detail="Сервис маршрутов перегружен или исчерпал лимит. Попробуйте позже.")
+            if r.status_code >= 500:
+                logger.warning("Route provider unavailable (status=%s)", r.status_code)
+                raise HTTPException(status_code=502, detail="Сервис маршрутов недоступен, попробуйте позже.")
+            try:
+                data = r.json()
+            except ValueError:
+                data = None
+            if not isinstance(data, dict):
+                logger.warning("Route provider returned an invalid response (status=%s)", r.status_code)
+                raise HTTPException(status_code=502, detail="Сервис маршрутов вернул некорректный ответ. Попробуйте позже.")
             if r.status_code >= 400 or not data.get("features"):
                 err = data.get("error")
                 msg = err.get("message") if isinstance(err, dict) else (err or "Не удалось построить маршрут.")
                 # 4xx от ORS почти всегда про параметры (слишком длинно и т.п.) → 400 пользователю
                 raise HTTPException(status_code=400 if r.status_code < 500 else 502, detail=msg)
-            return data["features"][0]
+            features = data["features"]
+            feat = features[0] if isinstance(features, list) and features else None
+            if (not isinstance(feat, dict) or not isinstance(feat.get("properties"), dict)
+                    or not isinstance(feat.get("geometry"), dict)
+                    or feat["geometry"].get("type") != "LineString"
+                    or not isinstance(feat["geometry"].get("coordinates"), list)
+                    or len(feat["geometry"]["coordinates"]) < 2):
+                logger.warning("Route provider returned an invalid route")
+                raise HTTPException(status_code=502, detail="Сервис маршрутов вернул некорректный маршрут. Попробуйте позже.")
+            return feat
 
         if not loop:
             async def route_via(vias: list[tuple[float, float]]) -> dict:

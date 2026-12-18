@@ -22,8 +22,9 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url)
 
-  // API-запросы — только сеть, без кеша
-  if (url.pathname.startsWith('/api/')) return
+  // API and third-party resources are network-only. Do not mix external map
+  // tiles/fonts/styles with the SPA cache or intercept non-GET requests.
+  if (e.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return
 
   // Навигации (сам SPA-документ) — только сеть, кеш лишь как офлайн-фоллбэк.
   // JS/CSS с хэшем в имени безопасно отдавать из кеша (URL иммутабелен — при
@@ -37,21 +38,27 @@ self.addEventListener('fetch', e => {
     return
   }
 
-  e.respondWith(
-    caches.match(e.request).then(cached => {
-      const network = fetch(e.request).then(res => {
+  const response = caches.match(e.request).then(async cached => {
+      const network = fetch(e.request).then(async res => {
         // clone() нужно вызвать СРАЗУ, пока тело ответа никто не начал читать —
         // если отложить его до открытия кеша (асинхронно), res может успеть
         // уйти дальше и начать читаться раньше, чем сюда дойдёт очередь.
         if (res.ok && e.request.method === 'GET') {
           const resClone = res.clone()
-          caches.open(CACHE).then(c => c.put(e.request, resClone))
+          // A full/disabled cache or a failed response stream must not turn a
+          // successful network response into an application failure.
+          try { await (await caches.open(CACHE)).put(e.request, resClone) } catch (_) {}
         }
         return res
       })
-      return cached || network
+      if (cached) {
+        // Keep the worker alive for revalidation, handling offline rejection.
+        return { response: cached, update: network.catch(() => undefined) }
+      }
+      return { response: await network }
     })
-  )
+  e.respondWith(response.then(result => result.response))
+  e.waitUntil(response.then(result => result.update).catch(() => undefined))
 })
 
 self.addEventListener('push', e => {
