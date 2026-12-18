@@ -47,8 +47,24 @@
           </div>
         </div>
 
+        <div v-if="canClarifyEffort" class="effort-replies">
+          <p>{{ $t('chat.effortPrompt') }}</p>
+          <div class="effort-replies-buttons" role="group" :aria-label="$t('chat.effortPrompt')">
+            <button v-for="option in effortReplies" :key="option" type="button"
+                    class="btn btn-secondary btn-sm" @click="chooseEffort(option)">
+              {{ $t(`chat.effortOptions.${option}`) }}
+            </button>
+          </div>
+          <button type="button" class="analysis-detail-button" @click="requestDetailedAnalysis">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M4 5h16v14H4zM8 9h8M8 13h5" />
+            </svg>
+            {{ $t('chat.analysisDetailLabel') }}
+          </button>
+        </div>
+
         <div class="chat-input-row">
-          <input class="chat-input" type="text" v-model="text"
+          <input ref="inputRef" class="chat-input" type="text" v-model="text"
                  :placeholder="$t('chat.placeholder')"
                  @keyup.enter="send" />
           <button class="btn btn-primary" @click="send" :disabled="chatStore.typing">
@@ -96,6 +112,7 @@ import { useInsightsStore } from '@/stores/insights'
 import { useTrainingStore } from '@/stores/training'
 import { useAuthStore } from '@/stores/auth'
 import { renderMd } from '@/utils/markdown'
+import { effortReplies, showEffortReplies } from '@/utils/coachQuickReplies'
 
 const chatStore     = useChatStore()
 const insightsStore = useInsightsStore()
@@ -104,6 +121,16 @@ const auth          = useAuthStore()
 const router        = useRouter()
 const { t }         = useI18n()
 const text   = ref('')
+const inputRef = ref<HTMLInputElement | null>(null)
+const canClarifyEffort = computed(() => showEffortReplies(chatStore.messages, chatStore.typing, text.value))
+function chooseEffort(option: typeof effortReplies[number]) {
+  text.value = t(`chat.effortMessages.${option}`)
+  nextTick(() => inputRef.value?.focus())
+}
+function requestDetailedAnalysis() {
+  text.value = t('chat.analysisDetailMessage')
+  nextTick(() => inputRef.value?.focus())
+}
 const boxRef = ref<HTMLElement | null>(null)
 const rateLimitBadge = ref<InstanceType<typeof RateLimitBadge> | null>(null)
 
@@ -160,3 +187,29 @@ function scrollToBottom() {
 watch(() => chatStore.messages.length, scrollToBottom)
 watch(() => chatStore.typing, scrollToBottom)
 </script>
+
+<style scoped>
+.coach-chat-card { height: min(760px, calc(100dvh - var(--header-h) - 48px)); min-height: 320px; }
+.chat-messages { height: auto; min-height: 80px; flex: 1; }
+.chat-input-row, .effort-replies { flex-shrink: 0; }
+.effort-replies { margin: 0; min-width: 0; }
+.effort-replies p { color: var(--text-2); font-size: 13px; margin-bottom: 8px; }
+.effort-replies-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.effort-replies-buttons .btn { min-height: 44px; white-space: normal; }
+.analysis-detail-button {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  width: 100%; min-height: 44px; margin-top: 10px; padding: 10px 12px;
+  border: 1px solid var(--brand); border-radius: var(--r);
+  background: var(--brand-light); color: var(--text); font: inherit; font-size: 13px;
+  font-weight: 600; cursor: pointer;
+}
+.analysis-detail-button svg { color: var(--brand); flex-shrink: 0; }
+.analysis-detail-button:hover { background: var(--surface-3); }
+.analysis-detail-button:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+@media (max-width: 1024px) {
+  .coach-chat-card { height: calc(100dvh - var(--header-h) - var(--nav-h) - 32px - env(safe-area-inset-bottom, 0px)); }
+}
+@media (max-width: 480px) {
+  .effort-replies-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+</style>

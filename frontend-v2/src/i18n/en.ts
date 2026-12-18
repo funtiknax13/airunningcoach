@@ -161,6 +161,16 @@ export default {
   },
   ai: { title: 'AI Insights', empty: 'Add runs to get AI insights' },
   chat: {
+    effortPrompt: 'Add how the workout felt',
+    analysisDetailLabel: 'Explain in more detail',
+    analysisDetailMessage: 'Analyze this workout in more detail: compare it with the planned session, explain the key observations and give recommendations in plain language.',
+    effortOptions: { easy: 'Easy', moderate: 'Moderate', hard: 'Hard', discomfort: 'Discomfort' },
+    effortMessages: {
+      easy: 'This workout felt easy.',
+      moderate: 'This workout felt moderate, with noticeable effort.',
+      hard: 'This workout felt hard.',
+      discomfort: 'I felt discomfort during this workout. Here is where and what it felt like: ',
+    },
     title: 'AI Coach',
     placeholder: 'Ask about training, nutrition, technique...',
     greeting: "👋 Hi! I'm your AI coach. How can I help?",

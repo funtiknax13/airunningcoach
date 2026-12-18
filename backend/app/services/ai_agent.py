@@ -28,12 +28,13 @@ from app.services import chat_prefs, plan_ai, plan_service
 from app.services.zones import fmt_pace as _zone_pace
 from app.services.coach_periods import week_context
 from app.services.coach_phases import INTERPRETATION_RULES, plan_context
+from app.services.coach_response_style import USER_REPLY_STYLE
 
 logger = logging.getLogger(__name__)
 
 # Провайдеры AI и режим-заглушка определены ниже (см. _providers / _chat / _STUB_MODE).
 
-SYSTEM_PROMPT = """\
+SYSTEM_PROMPT = USER_REPLY_STYLE + """\
 Ты — персональный тренер по бегу. Даёшь конкретные советы, анализируешь тренировки, \
 помогаешь с подготовкой. Не критикуешь — только факты и действия.
 
@@ -566,8 +567,8 @@ def analyze_new_activity(activity_id: int, user_id: int) -> str:
             f"- Дистанция: {activity.distance_km} км\n"
             f"- Время: {_fmt_time(activity.duration_min)}\n"
             f"- Темп: {pace_str}{hr_str}{elev_str}\n\n"
-            f"Разбери эту тренировку: как прошла, что хорошо, что можно улучшить, "
-            f"как она вписывается в мою подготовку."
+            f"Кратко оцени тренировку: общий итог, одно важное наблюдение и один совет. "
+            f"Не перечисляй все показатели и не дели ответ на множество разделов."
         )
 
         # Освобождаем соединение на время (синхронного, блокирующего) вызова DeepSeek —

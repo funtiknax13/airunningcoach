@@ -142,6 +142,7 @@ def test_chat_receives_current_goal_state_without_calling_tools(user, db, client
     assert [s['goals_state']['status'] for s in states] == ['active', 'none', 'active']
     assert states[1]['goals'] == []
     assert all(agent.GOAL_CONTEXT_RULES in turn[0]['content'] for turn in seen)
+    assert all(agent.USER_REPLY_STYLE in turn[0]['content'] for turn in seen)
 
 
 def test_activity_analysis_receives_empty_goal_state_and_priority_rules(user, db, monkeypatch):
@@ -157,6 +158,8 @@ def test_activity_analysis_receives_empty_goal_state_and_priority_rules(user, db
     assert not asyncio.run(agent.analyze_activity(user, db, activity.id, 'Разбери тренировку')).unavailable
     initial = seen[0]
     assert agent.GOAL_CONTEXT_RULES in initial[0]['content']
+    assert agent.USER_REPLY_STYLE in initial[0]['content']
+    assert agent.ACTIVITY_ANALYSIS_STYLE in initial[0]['content']
     context = json.loads(initial[1]['content'].split('\nДанные приложения:\n', 1)[1])['training_context']
     assert context['goals_state']['status'] == 'none' and context['goals'] == []
     assert context['preferences']['note'] == 'Полумарафон 06.12.2026'
